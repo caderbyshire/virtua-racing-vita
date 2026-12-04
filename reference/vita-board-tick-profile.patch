@@ -1,0 +1,118 @@
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -7,6 +7,9 @@
+ #include <optional>
+ #include <unordered_map>
+ #include "model1.h"
++#ifdef VR_BOARD_TICK_PROFILE
++#include "vita_tick_profile.h"
++#endif
+ 
+ namespace {
+ constexpr int CPU_CLOCK = 16000000;          // 32 MHz XTAL / 2
+@@ -383,17 +386,31 @@
+ #endif
+ 	}
+ 	const int line = m_scanline;
++#ifdef VR_BOARD_TICK_PROFILE
++	auto *tick = vr_board_tick;
++	const bool timed = tick && tick->offset == (line & 7);
++#endif
+ 	if (line == VBLANK_LINE) {
+ 		if (m_comm && !m_comm_external_clock) m_comm->tick();
+ 		if (!BIT(m_irq_mask, 1))
+ 			irq_raise(1);
+ 		// vblank starts: the display lists are scanned and swapped
+ 		android_frame_trace trace("M1 simulation vblank");
++#ifdef VR_BOARD_TICK_PROFILE
++		const uint64_t list_start = tick && tick->timed() ? SDL_GetTicksNS() : 0;
++#endif
+ 		screen_vblank_model1(1);
++#ifdef VR_BOARD_TICK_PROFILE
++		if (list_start) tick->list_ns += SDL_GetTicksNS()-list_start;
++#endif
+ 	}
+ 	m_cpu_owed += m_cpu_line_budget;
+ 	const int cpu_cycles = int(m_cpu_owed);
+ 	m_cpu_owed -= cpu_cycles;
++#ifdef VR_BOARD_TICK_PROFILE
++	if (tick) { ++tick->lines; tick->granted_cycles += cpu_cycles; }
++	const uint64_t cpu_start = timed ? SDL_GetTicksNS() : 0;
++#endif
+ #if (defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)) || defined(__vita__)
+ 	auto *sample = m_simulation_sample;
+ 	const int64_t begin_cpu = sample ? sample->now() : 0;
+@@ -407,6 +424,9 @@
+ #if (defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)) || defined(__vita__)
+ 	const int64_t begin_io = sample ? sample->now() : 0;
+ 	if (sample) sample->v60 += begin_io - begin_cpu;
++#endif
++#ifdef VR_BOARD_TICK_PROFILE
++	const uint64_t io_start = timed ? SDL_GetTicksNS() : 0;
+ #endif
+ 	timer_tick(CYCLES_PER_LINE);
+ 	io_board_tick(CYCLES_PER_LINE);
+@@ -416,13 +436,27 @@
+ 	if (sample) sample->io += end_io - begin_io;
+ #endif
+ #ifdef __vita__
+-	if (m_vita_sound.active() && BIT(m_irq_mask, 3)) m_vita_sound.queue(command);
++	const bool queue_audio = m_vita_sound.active() && BIT(m_irq_mask, 3);
++#ifdef VR_BOARD_TICK_PROFILE
++	if (tick) { tick->queued += queue_audio; tick->direct += !queue_audio && bool(m_audio); }
++	const uint64_t sound_start = timed ? SDL_GetTicksNS() : 0;
++#endif
++	if (queue_audio) m_vita_sound.queue(command);
+ 	else
+ #endif
+ 	if (m_audio)
+ 		m_audio->run(CYCLES_PER_LINE * 1e6 / CPU_CLOCK, m_audio_out);
+ #if (defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)) || defined(__vita__)
+ 	if (sample && m_audio) sample->audio += sample->now() - end_io;
++#endif
++#ifdef VR_BOARD_TICK_PROFILE
++	if (timed) {
++		const uint64_t sound_end = SDL_GetTicksNS();
++		++tick->samples;
++		tick->cpu_ns += io_start-cpu_start;
++		tick->io_ns += sound_start-io_start;
++		tick->sound_ns += sound_end-sound_start;
++	}
+ #endif
+ 	if (on_line) on_line(line);
+ 	if (++m_scanline < V_TOTAL) return;
+@@ -434,11 +468,17 @@
+ 	if (m_draw) {
+ #ifdef __vita__
+ 		const int64_t begin_capture = sample ? sample->now() : 0;
++#ifdef VR_BOARD_TICK_PROFILE
++		const uint64_t capture_start = tick && tick->timed() ? SDL_GetTicksNS() : 0;
++#endif
+ #endif
+ 		android_frame_trace trace("M1 simulation frame capture");
+ 		if (m_smooth) record_frame();     // drawn later, for the moment shown (render_smooth)
+ 		else capture_arcade_frame();
+ #ifdef __vita__
++#ifdef VR_BOARD_TICK_PROFILE
++		if (capture_start) tick->capture_ns += SDL_GetTicksNS()-capture_start;
++#endif
+ 		if (sample) sample->capture += sample->now() - begin_capture;
+ #endif
+ 	}
+--- a/src/host/model1_lan.h
++++ b/src/host/model1_lan.h
+@@ -185,8 +185,13 @@
+ 	}
+ 	void run_frame(model1 &machine)
+ 	{
++		run_frame(machine,[this](model1 &m) { exchange(m); });
++	}
++	template<class VblankExchange>
++	void run_frame(model1 &machine, VblankExchange exchange_at_vblank)
++	{
+ 		for (int line = 0; line < model1::FRAME_LINES; line++) {
+-			if (line == model1::FRAME_VBLANK) exchange(machine);
++			if (line == model1::FRAME_VBLANK) exchange_at_vblank(machine);
+ 			machine.run_scanline();
+ 		}
+ 	}

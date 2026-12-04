@@ -1,0 +1,27 @@
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -31,6 +31,9 @@
+ #include <SDL3/SDL_stdinc.h>
+ #include "vr-mesh.inc"
+ #include "vr-models.inc"
++#if defined(__vita__) && defined(__ARM_NEON)
++extern "C" const float vr_packed_model_positions[];
++#endif
+ #include "vita_box_clip.h"
+ 
+ static const VitaRomModel *vita_rom_model(uint32_t address, uint32_t limit)
+@@ -1890,7 +1893,13 @@
+ 		m_pointpt += count - 2;
+ 		program = vita_model_draws + rom_model->faces;
+ 		const auto *offsets = vita_model_vertices + rom_model->vertices;
+-		for (unsigned vertex = 2; vertex < count; ++vertex) {
++		unsigned first_vertex = 2;
++#if defined(__vita__) && defined(__ARM_NEON)
++		if (rom_model->bounded)
++			first_vertex += mesh_transform.apply_packed(vr_packed_model_positions + rom_model->positions,
++			    model_points + 2, count - 2);
++#endif
++		for (unsigned vertex = first_vertex; vertex < count; ++vertex) {
+ 			point_t &p = model_points[vertex];
+ 			const float *xyz = poly_data + poly_adr + offsets[vertex];
+ #if defined(__vita__) && defined(__ARM_NEON)

@@ -1,0 +1,87 @@
+--- a/src/machine/s24tile.h
++++ b/src/machine/s24tile.h
+@@ -2,7 +2,9 @@
+ // 64x64 maps of 8x8 4bpp tiles, per-layer scroll, line scroll and the 128-pixel window mask.
+ // Ported from MAME's segaic24.cpp (BSD-3-Clause, copyright-holders: Olivier Galibert).
+ #pragma once
++#include <array>
+ #include <bit>
++#include <cstring>
+ #include "mame_lite.h"
+ 
+ class segas24_tile
+@@ -178,10 +180,25 @@
+ 				flags[l].resize(512 * 512);
+ #if defined(__vita__) || defined(VR_VITA_TILES)
+ 				m_rows[l].resize(512);
++				if (l >= 2) m_backdrop_rgb[l - 2].resize(512 * 512);
+ #endif
+ 			}
+ 			m_dirty = true;
+ 		}
++#if defined(__vita__) || defined(VR_VITA_TILES)
++		// Tile colours use the first 256 sixteen-pen banks. Polygon palette
++		// writes are independent. Only update cached pixels using a changed bank.
++		if (!m_dirty && std::memcmp(m_tile_colours.data(), pens, sizeof(m_tile_colours))) {
++			std::array<bool, 256> changed;
++			for (unsigned bank = 0; bank < changed.size(); ++bank)
++				changed[bank] = std::memcmp(&m_tile_colours[16 * bank], pens + 16 * bank, 16 * sizeof(*pens)) != 0;
++			for (int entry = 0x2000; entry < 0x4000; ++entry)
++				if (changed[(tile_ram[entry] >> 7) & 255]) colour_backdrop_entry(entry);
++			std::copy_n(pens, m_tile_colours.size(), m_tile_colours.begin());
++		} else if (m_dirty) {
++			std::copy_n(pens, m_tile_colours.size(), m_tile_colours.begin());
++		}
++#endif
+ 		unsigned decoded_maps = 0;
+ 		if (m_dirty) {
+ 			for (int e = 0; e < 0x4000; e++) decode_entry(e);
+@@ -394,6 +411,17 @@
+ 	// masks let transparent HUD regions skip reading pens or writing pixels.
+ 	struct row_coverage { uint64_t visible[2]{}, flat{}; };
+ 	std::vector<row_coverage> m_rows[4];
++	// The cabinet's opaque backdrops come from the second pair of maps.
++	// Their pixels keep their colours as the camera scrolls and windows move.
++	std::vector<uint32_t> m_backdrop_rgb[2];
++	std::array<uint32_t, 4096> m_tile_colours{};
++	void colour_backdrop_entry(int entry)
++	{
++		const int map = entry >> 12;
++		const int start = ((entry & 0xfc0) << 6) + ((entry & 63) << 3);
++		for (int row = start; row < start + 8 * 512; row += 512)
++			for (int x = 0; x < 8; ++x) m_backdrop_rgb[map - 2][row + x] = m_pens[pix[map][row + x]];
++	}
+ #endif
+ 	std::vector<uint8_t> flags[4];
+ 	const uint32_t *m_pens = nullptr;
+@@ -444,6 +472,9 @@
+ 			for (int x = 0; x < 8; x++) {
+ 				const uint8_t p = (row >> (28 - 4 * x)) & 0xf;
+ 				pm[base + x] = uint16_t(color * 16 + p);
++#if defined(__vita__) || defined(VR_VITA_TILES)
++				if (l >= 2) m_backdrop_rgb[l - 2][base + x] = m_pens[color * 16 + p];
++#endif
+ 				fm[base + x] = p ? uint8_t(0x10 | cat) : 0;
+ 			}
+ 		}
+@@ -461,6 +492,10 @@
+ 	// x..x+count is contiguous in this source row and never crosses its wrap.
+ 	void draw_pen_run(int map, int sy, int x, int count, uint32_t *dest, unsigned priority, bool opaque) const
+ 	{
++		if (opaque && map >= 2) {
++			std::memcpy(dest, &m_backdrop_rgb[map - 2][sy * 512 + x], size_t(count) * sizeof(*dest));
++			return;
++		}
+ 		const auto &coverage = m_rows[map][sy];
+ 		const uint64_t visible = coverage.visible[priority];
+ 		if (!opaque && !visible) return;
+@@ -531,6 +566,9 @@
+ 		for (int y = 0; y < yy2 - yy1; y++) {
+ 			int dy = yy1 + y;
+ 			if (dy >= dm.height()) break;
++#if defined(__vita__) || defined(VR_VITA_TILES)
++			if (!opaque && !m_rows[l][(sy + y) & 511].visible[tpri & 1]) continue;
++#endif
+ 			const uint16_t *src = &pix[l][size_t((sy + y) & 511) * 512 + sx];
+ 			const uint8_t *srct = &flags[l][size_t((sy + y) & 511) * 512 + sx];
+ 			uint32_t *dst = &dm.pix(dy, dst_x + m_ox);

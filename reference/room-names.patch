@@ -1,0 +1,57 @@
+--- a/third_party/arcade-lan/include/arcade_lan.h
++++ b/third_party/arcade-lan/include/arcade_lan.h
+@@ -142,6 +142,8 @@
+ /* The rooms: a room of its own, its beacons sent; the rooms on the network looked for; joining one; out of a room
+    (or of its game) */
+ bool lan_host(lan_device *device);
++/* Set the name shown in discovery. An empty title uses the host racer's name. */
++void lan_set_room_name(lan_device *device, const char *title);
+ void lan_search(lan_device *device);
+ int lan_rooms(const lan_device *device, lan_room rooms[LAN_ROOMS]);
+ bool lan_join(lan_device *device, const lan_room *room);
+--- a/third_party/arcade-lan/src/lan.c
++++ b/third_party/arcade-lan/src/lan.c
+@@ -139,6 +139,7 @@
+ 	uint32_t id;
+ 	uint32_t random;           /* the tests' losses */
+ 	char name[LAN_NAME_LENGTH + 1];
++	char room_name[LAN_NAME_LENGTH + 1];
+ 	int players;
+ 	lan_role role;
+ 	uint32_t clock;            /* lan_update's count */
+@@ -572,7 +573,7 @@
+ static void put_beacon(const lan_device *device, writer *out)
+ {
+ 	put_header(device, out, PACKET_BEACON);
+-	put_name(out, device->name);
++	put_name(out, device->room_name[0] ? device->room_name : device->name);
+ 	put8(out, (uint32_t)device->member_count);
+ 	put8(out, (uint32_t)room_players(device));
+ 	put8(out, device->role == LAN_PLAYING && (!linked(device) || device->config.via_host) ? 1u : 0u);    /* (a linked room takes devices) */
+@@ -1584,6 +1585,11 @@
+ 	return problem;
+ }
+ 
++void lan_set_room_name(lan_device *device, const char *title)
++{
++    if (device) clean_name(device->room_name, title ? title : "");
++}
++
+ bool lan_host(lan_device *device)
+ {
+ 	if (!device)
+--- a/src/host/lan_session.h
++++ b/src/host/lan_session.h
+@@ -38,10 +38,11 @@
+ 		return true;
+ 	}
+ 	void close() { m_device.reset(); m_clock_set = m_interrupted = false; }
+-	bool host()
++	bool host(const char *title = nullptr)
+ 	{
+ 		if (!m_device) return fail("LAN is not open.");
+ 		m_interrupted = false;
++		lan_set_room_name(m_device.get(), title);
+ 		return lan_host(m_device.get()) || fail("Cannot create the LAN room.");
+ 	}
+ 	bool search()

@@ -1,0 +1,48 @@
+--- a/src/machine/model1_gpu.cpp
++++ b/src/machine/model1_gpu.cpp
+@@ -12,6 +12,9 @@
+ // way is drawn whole by the CPU, as before: a 4:3 screen with painted sides (the title, the player
+ // select).
+ #include "model1.h"
++#ifdef VR_GXM_STAGE_TRACE
++#include "vita_enhanced_cost.h"
++#endif
+ #include <chrono>
+ 
+ uint64_t model1::trace_ns()
+@@ -233,6 +236,11 @@
+ 
+ void model1::parts_composite(bitmap_rgb32 &out, uint64_t &key, uint64_t &gen, std::initializer_list<int> layers)
+ {
++#ifdef VR_GXM_STAGE_TRACE
++    const bool trace_hud=vita_stage_active && &out==&m_top;
++    VitaStageTimer hud(trace_hud && SDL_GetCurrentThreadID()!=vita_stage_main
++        ? vita_cpu_stages.hud_worker : vita_cpu_stages.hud_main,trace_hud);
++#endif
+ #if defined(__vita__) || defined(VR_VITA_TILES)
+ 	auto &cache = &out == &m_mid ? m_mid_tiles : m_top_tiles;
+ 	if (m_ext == 0 && m_scale == 1 && !m_tile_slide_interpolating &&
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -7,6 +7,9 @@
+ #include <optional>
+ #include <unordered_map>
+ #include "model1.h"
++#ifdef VR_GXM_STAGE_TRACE
++#include "vita_enhanced_cost.h"
++#endif
+ #ifdef VR_LINK_SOUND_ORACLE
+ #include "vita_link_sound.h"
+ #endif
+@@ -2014,7 +2017,10 @@
+ void model1::finish_vita_backdrop()
+ {
+ 	if (!m_backdrop_pending) return;
+-	const uint64_t start = vita_draw.requested ? trace_ns() : 0;
++#ifdef VR_GXM_STAGE_TRACE
++    VitaStageTimer join(vita_cpu_stages.layer_join,vita_stage_active);
++#endif
++    const uint64_t start = vita_draw.requested ? trace_ns() : 0;
+ 	m_backdrop.wait();
+ 	if (vita_draw.requested) vita_draw.wait_ns += trace_ns() - start;
+ 	m_backdrop_pending = false;

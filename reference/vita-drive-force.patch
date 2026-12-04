@@ -1,0 +1,114 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -192,6 +192,7 @@
+ 	bool project_racing_car(uint32_t car);
+ 	uint64_t racing_car_projections() const;
+ 	bool racing_road_contact(uint32_t height, uint32_t list, uint32_t x, uint32_t z, uint32_t &surface, uint32_t &quad);
++	bool racing_drivetrain();
+ 	bool racing_binary(unsigned kind, uint32_t left, uint32_t right, uint32_t read_pc, uint32_t &result);
+ 	bool advance_racing_rival(uint32_t car, uint32_t heading, uint32_t speed, uint32_t &last_velocity);
+ 	uint64_t racing_rival_moves() const;
+@@ -747,6 +748,7 @@
+ 	std::function<void()> m_picture_tail;   // render_smooth's own after the picture, run before machine_free
+ 	uint64_t m_picture_frame = 0;    // the frame the picture is drawn in (m_frame moves on once machine_free runs)
+ 	bool let_machine_go();
++	uint32_t commit_racing_binary(unsigned operation,uint32_t left,uint32_t right,uint32_t read_pc);
+ 	void store_racing_list_words(uint32_t destination, const uint32_t *values, unsigned count);
+ 	float m_aspect = 4.0f / 3.0f;
+ 	void resize_frame();
+--- a/src/machine/model1_tgp_lle.cpp
++++ b/src/machine/model1_tgp_lle.cpp
+@@ -620,6 +620,71 @@
+ #endif
+ }
+ 
++#ifdef VR_NATIVE_RACING_GEOMETRY
++uint32_t model1::commit_racing_binary(unsigned operation,uint32_t left,uint32_t right,uint32_t read_pc)
++{
++	auto &t = *m_lle;
++	m_v60_copro_fifo_w = right;
++	m_v60_copro_fifo_r = t.geometry->binary(operation, left, right);
++	++t.native_commands;
++	t.diagnostics.input_read += 3;
++	t.diagnostics.input_written += 3;
++	++t.diagnostics.output_read;
++	++t.diagnostics.output_written;
++	t.diagnostics.input_peak = std::max(t.diagnostics.input_peak, size_t(1));
++	t.diagnostics.output_peak = std::max(t.diagnostics.output_peak, size_t(1));
++	m_maincpu.set_reg(32, read_pc);
++	if (m_gameplay.copro_result)
++		m_v60_copro_fifo_r = m_gameplay.copro_result(read_pc, m_v60_copro_fifo_r);
++	return m_v60_copro_fifo_r;
++}
++#endif
++
++// The original car update scales engine force by tyre grip, integrates speed,
++// then converts shaft speed through the selected gear and tachometer constant.
++bool model1::racing_drivetrain()
++{
++#ifdef VR_NATIVE_RACING_GEOMETRY
++	static const bool watch = getenv("M1_WATCHW") != nullptr;
++	const uint32_t pc=m_maincpu.pc(),car=m_maincpu.reg(25);
++	if (watch || (pc!=0xfed1f3 && pc!=0xfed240) || car-0x400000u>0x10000u-0x15e ||
++		!m_lle || !m_lle->native_enabled || m_lle->firmware_command || !m_lle->geometry->ready() ||
++		!m_lle->fifo_in.empty() || !m_lle->fifo_out.empty() || m_gameplay.copro_write) return false;
++	if (m_gameplay.read_value && m_gameplay.read_pc_first<=0xfed271 && m_gameplay.read_pc_last>=0xfed1f3) return false;
++	const auto overlap=[&](uint32_t first,uint32_t last) {
++		return m_gameplay.read32_value && m_gameplay.read32_watch<=last &&
++			std::max(m_gameplay.read32_watch,m_gameplay.read32_watch_end)>=first;
++	};
++	if (overlap(car+0x40,car+0x156) || overlap(0xfd37ba,0xfd37ba+6*4)) return false;
++	auto *record=m_ram_a.data()+(car-0x400000u);
++	auto word=[&](unsigned offset) {
++		uint32_t value;
++		std::memcpy(&value,record+offset,sizeof value);
++		return value;
++	};
++	if (pc==0xfed1f3) {
++		const auto force=commit_racing_binary(2,word(0x5c),m_maincpu.reg(11),0xfed203);
++		m_maincpu.set_reg(11,force);
++		const auto acceleration=commit_racing_binary(2,0x378c86dc,force,0xfed219);
++		m_maincpu.set_reg(0,acceleration);
++		std::memcpy(record+0x40,&acceleration,sizeof acceleration);
++		m_maincpu.set_reg(0,commit_racing_binary(0,word(0x44),acceleration,0xfed22c));
++	} else {
++		const uint32_t gear=word(0x156);
++		if (gear>=7) return false;
++		m_maincpu.set_reg(0,gear);
++		uint32_t ratio;
++		std::memcpy(&ratio,m_regions.maincpu.data()+0xfd37ba+4*gear,sizeof ratio);
++		const auto shaft_speed=commit_racing_binary(2,word(0x44),ratio,0xfed25b);
++		m_maincpu.set_reg(0,shaft_speed);
++		m_maincpu.set_reg(0,commit_racing_binary(2,0x446ebb85,shaft_speed,0xfed271));
++	}
++	return true;
++#else
++	return false;
++#endif
++}
++
+ // A complete MOV/MOV/MOV/IN sequence lowered during the Vita build.
+ // Bits 0..1 select the cabinet arithmetic operation, bits 2 and 3 select
+ // ordinary memory for the two source operands. All guards precede state changes.
+@@ -647,20 +712,7 @@
+ 	if (((kind & 4) && !direct_word(left, left)) || ((kind & 8) && !direct_word(right, right)))
+ 		return false;
+ 
+-	auto &t = *m_lle;
+-	m_v60_copro_fifo_w = right;
+-	m_v60_copro_fifo_r = t.geometry->binary(kind & 3, left, right);
+-	++t.native_commands;
+-	t.diagnostics.input_read += 3;
+-	t.diagnostics.input_written += 3;
+-	++t.diagnostics.output_read;
+-	++t.diagnostics.output_written;
+-	t.diagnostics.input_peak = std::max(t.diagnostics.input_peak, size_t(1));
+-	t.diagnostics.output_peak = std::max(t.diagnostics.output_peak, size_t(1));
+-	m_maincpu.set_reg(32, read_pc);
+-	if (m_gameplay.copro_result)
+-		m_v60_copro_fifo_r = m_gameplay.copro_result(read_pc, m_v60_copro_fifo_r);
+-	result = m_v60_copro_fifo_r;
++	result = commit_racing_binary(kind & 3, left, right, read_pc);
+ 	return true;
+ #else
+ 	(void)kind; (void)left; (void)right; (void)read_pc; (void)result;

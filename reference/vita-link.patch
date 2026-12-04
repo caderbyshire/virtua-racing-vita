@@ -1,0 +1,938 @@
+diff --git i/src/games/vr/host.cpp w/src/games/vr/host.cpp
+index 73c22df..41e20f9 100644
+--- i/src/games/vr/host.cpp
++++ w/src/games/vr/host.cpp
+@@ -48,7 +48,7 @@ public:
+ 			true, "Race type, course, language, car color, difficulty and service settings.",
+ 			"Language, race type and course selection are shared; player settings are kept separately.",
+ 			"Car color, difficulty and the arcade service menu.", "waiting for attract mode or course selection",
+-			"Change this player's steering and pedal axes.", true, 4
++			"Change this player's steering and pedal axes.", true, 4, link_lead_frames
+ 		};
+ 		return &info;
+ 	}
+@@ -65,25 +65,27 @@ public:
+ 		return {machine.work_ram()[0x1138], machine.read8(0x40dc8c), machine.read8(0x40d826)};
+ 	}
+ 	bool supports_lan() const override { return true; }
+-	lan_config local_lan_config() const override { return {{'M', '1', 'V', 'R'}, 3, 19794, 0, 0, 0, LAN_LINK, 0, 4}; }
++	lan_config local_lan_config() const override { return room_config; }
+ 	std::function<m1comm::memory(m1comm::memory)> lan_retirement_policy() const override { return retire_lan_snapshot; }
+ 	std::vector<uint8_t> lan_settings() const override
+ 	{
+ 		const int language = language_value(ctx->machine);
+ 		const int race = machine_setting_value(ctx->machine, machine_setting::race_type);
+ 		const int course = machine_setting_value(ctx->machine, machine_setting::course_select);
+-		if (language < 0 || race < 0 || course < 0) return {};
+-		return {uint8_t(language), uint8_t(race), uint8_t(course)};
++		const int difficulty = machine_setting_value(ctx->machine, machine_setting::difficulty);
++		if (language < 0 || race < 0 || course < 0 || difficulty < 0) return {};
++		return {uint8_t(language), uint8_t(race), uint8_t(course), uint8_t(difficulty)};
+ 	}
+ 	bool apply_lan_settings(std::span<const uint8_t> values) override
+ 	{
+-		if (values.size() != 3 || values[0] > 1 || values[1] > 1 || values[2] > 3) {
++		if (values.size() != 4 || values[0] > 1 || values[1] > 1 || values[2] > 3 || values[3] > 3) {
+ 			fprintf(stderr, "VR LAN: invalid shared race settings\n");
+ 			return false;
+ 		}
+ 		set_language(ctx->machine, values[0]);
+ 		set_machine_setting(ctx->machine, machine_setting::race_type, values[1]);
+ 		set_machine_setting(ctx->machine, machine_setting::course_select, values[2]);
++		set_machine_setting(ctx->machine, machine_setting::difficulty, values[3]);
+ 		return lan_settings() == std::vector<uint8_t>(values.begin(), values.end());
+ 	}
+ 
+@@ -143,6 +145,7 @@ public:
+ 	void start(host_context &context) override
+ 	{
+ 		ctx = &context;
++		context.machine.use_reference_tgp_rounding();
+ 		default_blue_pending = context.link_player == 2 &&
+ 			machine_setting_value(context.machine, machine_setting::car_color) < 0;
+ 		if (!enable_standalone_car_color(context.machine)) {
+@@ -430,8 +433,8 @@ private:
+ 	}
+ 
+ 	host_context *ctx = nullptr;
+-	bool extended = true;
+-	bool lod = false;
++	bool extended = false;
++	bool lod = true;
+ 	bool default_blue_pending = false;
+ 	camera_cycle cameras;
+ 	int arcade_coin = -1;
+diff --git i/src/games/vr/link.h w/src/games/vr/link.h
+index 29535ae..f8609c4 100644
+--- i/src/games/vr/link.h
++++ w/src/games/vr/link.h
+@@ -1,9 +1,17 @@
+ #pragma once
+ #include "../../machine/m1comm.h"
++#include "../../../third_party/arcade-lan/include/arcade_lan.h"
+ #include <algorithm>
+ 
+ namespace game::vr {
+ 
++// The cabinet reads its latest peer record at vblank. Bound how long it can
++// advance on an older record before waiting (12 refreshes are about 209 ms).
++inline constexpr unsigned link_lead_frames = 12;
++// Version 5 puts the complete championship roster in the start message.
++inline constexpr lan_config room_config{{'M', '1', 'V', 'R'}, 5, 19794, 0, 0, 0, LAN_LINK, 0, m1comm::max_cabinets, true, 19793};
++static_assert(m1comm::max_cabinets <= LAN_DEVICES);
++
+ inline m1comm::memory retire_lan_snapshot(m1comm::memory snapshot)
+ {
+ 	// FE19A1 still copies the car's pose and model pointers until the race ends.
+diff --git i/src/host/game_host.h w/src/host/game_host.h
+index 073105f..c2d431a 100644
+--- i/src/host/game_host.h
++++ w/src/host/game_host.h
+@@ -28,6 +28,7 @@ struct local_multiplayer_info
+ 	const char *analog_help = "Change this player's analog axes.";
+ 	bool solo_on_controller_disconnect = true;
+ 	int max_players = 2;
++	unsigned max_link_lead = 0;
+ };
+ 
+ struct local_multiplayer_status
+diff --git i/src/host/lan_session.h w/src/host/lan_session.h
+index 0b0fa28..b446cc4 100644
+--- i/src/host/lan_session.h
++++ w/src/host/lan_session.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ #include "../../third_party/arcade-lan/include/arcade_lan.h"
+ #include <array>
++#include <charconv>
+ #include <cstdint>
+ #include <cstdio>
+ #include <memory>
+@@ -54,6 +55,25 @@ public:
+ 		if (!m_device) return fail("LAN is not open.");
+ 		return lan_join(m_device.get(), &room) || fail("Cannot join this room. Search again.");
+ 	}
++	bool join_address(const std::string &address)
++	{
++	    const char *cursor=address.data(), *end=cursor+address.size();
++	    lan_address target{};
++	    for (int i=0;i<5;i++) {
++	        unsigned part=0;
++	        auto number=std::from_chars(cursor,end,part);
++	        if (number.ec!=std::errc{} || part>(i==4 ? 65535u : 255u) ||
++	            (i==4 && (part==0 || number.ptr!=end)) ||
++	            (i<4 && (number.ptr==end || *number.ptr!=(i==3 ? ':' : '.'))))
++	            return fail("Enter an IPv4 address and port, e.g. 10.0.0.2:45000");
++	        if (i==4) target.port=uint16_t(part);
++	        else { target.ip=(target.ip<<8) | part; cursor=number.ptr+1; }
++	    }
++	    if (target.ip==0 || target.ip>>28>=14) return fail("Enter the host device's address.");
++	    clear_error();
++	    return join(lan_room_at(target));
++	}
++
+ 	bool start(std::span<const uint8_t> settings)
+ 	{
+ 		if (!m_device) return fail("LAN is not open.");
+@@ -79,6 +99,7 @@ public:
+ 	}
+ 	bool interrupted() { const bool value = m_interrupted; m_interrupted = false; return value; }
+ 	lan_role role() const { return m_device ? lan_role_of(m_device.get()) : LAN_OFF; }
++	uint16_t port() const { return m_device ? lan_port(m_device.get()) : 0; }
+ 	bool hosting() const { return m_device && lan_hosting(m_device.get()); }
+ 	bool in_room() const { return role() == LAN_IN_ROOM || role() == LAN_PLAYING; }
+ 	const std::string &error() const { return m_error; }
+diff --git i/src/host/main.cpp w/src/host/main.cpp
+index 0f5f326..de12e84 100644
+--- i/src/host/main.cpp
++++ w/src/host/main.cpp
+@@ -21,6 +21,7 @@
+ #include "frame_recorder.h"
+ #include "local_link.h"
+ #include "model1_lan.h"
++#include "../games/vr/room_cup.h"
+ #include "lan_name.h"
+ #include "cabinet_display.h"
+ #include "window_fullscreen.h"
+@@ -1149,6 +1150,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
+ 	}
+ 	lan_session lan(the_game().local_lan_config());
+ 	model1_lan network_cabinet;
++	game::vr::room_cup linked_cup;
+ 	uint32_t lan_fingerprint = 2166136261u;
+ 	for (const auto *rom : {&regions.maincpu, &regions.copro_tables, &regions.copro_data, &regions.polygons,
+ 			&regions.sndcpu, &regions.pcm1, &regions.pcm2, &regions.ioboard})
+@@ -1345,7 +1347,10 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
+ 	std::array<int, 5> trace_phase{-1, -1, -1, -1, -1};
+ 	std::array<uint32_t, 5> trace_camera{};
+ 	auto run_frame = [&] {
+-		if (network_cabinet.active()) network_cabinet.run_frame(cabinets[0]->machine);
++		if (network_cabinet.active()) {
++            network_cabinet.run_frame(cabinets[0]->machine);
++            linked_cup.update(cabinets[0]->machine, network_cabinet);
++        }
+ 		else if (pair) pair->run_frame();
+ 		else cabinets[0]->machine.run_frame();
+ 		for (auto &c : retired_cabinets) c->machine.m_audio_out.clear();
+@@ -2566,7 +2571,8 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
+ 	auto &lan_name = cabinets[0]->config.lan_name;
+ 	lan_name_editor name_editor;
+ 	bool editing_lan_name = false, invalid_lan_input = false;
+-	std::string lan_name_error;
++	std::string lan_name_error, room_address;
++	bool editing_room_address = false;
+ 	auto persist_lan_name = [&](const std::string &name) {
+ 		auto &c = *cabinets[0];
+ 		const std::string old = c.config.lan_name;
+@@ -2597,24 +2603,34 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
+ 		}
+ 		return true;
+ 	};
++    auto championship_page = [&] {
++        menu_page scores{"Championship standings", "First result on each course scores. Later finishes can improve a record.", {}};
++        for (const auto &line : linked_cup.lines()) scores.items.push_back({line, ""});
++        return scores;
++    };
+ 	auto lan_page = [&] {
+ 		menu_page page{"LAN", lan_two_players ? "Two computers on the same local network; one player on each." :
+-			"Two to four computers on the same local network; one racer on each.", {}};
++			"Up to eight linked cabinets, one racer per device.", {}};
+ 		if (!lan.error().empty()) page.items.push_back({lan.error(), "", {}, {}, {}, true});
+ 		if (network_cabinet.active()) {
+-			page.items.push_back({network_cabinet.running() ? (lan_two_players ? "Linked game" : "Linked race") : "Preparing linked cabinets",
++            if (!linked_cup.lines().empty()) page.items.push_back({"Championship standings", "Room points, race times and course records.", {}, {}, [&] {
++                join_overlay.push(championship_page());
++            }});
++            page.items.push_back({network_cabinet.running() ? (lan_two_players ? "Linked game" : "Linked race") : "Preparing linked cabinets",
+ 				"Only the host can pause. Resume counts down 3, 2, 1.", {}, {}, {}, true});
+ 		}
+ 		if (lan.in_room()) {
++			if (lan.hosting()) page.note = "For a direct join use this PC's network address and the room port.";
+ 			for (const auto &member : lan.members()) {
+ 				const std::string state = member.own ? " (you)" : !member.heard ? " (waiting)" :
+ 					member.status == 1 ? " (ready)" : " (busy)";
+-				page.items.push_back({std::string(member.name) + state, "", {}, {}, {}, true});
++				const std::string port = lan.hosting() && member.own ? " - UDP " + std::to_string(lan.port()) : "";
++				page.items.push_back({std::string(member.name) + state + port, "", {}, {}, {}, true});
+ 			}
+ 			if (lan.hosting() && !network_cabinet.active())
+ 				page.items.push_back({lan_two_players ? "Start linked game" : "Start linked race",
+ 					lan_two_players ? "Two players, both ready. Start the linked session, then press Start to play." :
+-					"Two to four racers, all ready. Start the linked session, then use Start to race.",
++					"Two to eight racers, all ready. Start the linked session, then use Start to race.",
+ 					{}, {}, [&] { lan_start_requested = true; }});
+ 			else if (!network_cabinet.active())
+ 				page.items.push_back({"Waiting for host to start", "", {}, {}, {}, true});
+@@ -2626,11 +2642,19 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
+ 			page.items.push_back({"Cancel", "", {}, {}, [&] { lan_leave_requested = true; }});
+ 		} else {
+ 			page.items.push_back({"Create room", "Other computers on this network can find your room automatically.", {}, {}, [&] {
+-				if (lan_eligible() && ensure_lan_name() && lan.open(lan_name)) { lan.clear_error(); lan.host(); }
++				if (lan_eligible() && ensure_lan_name() && lan.open(lan_name)) {
++					lan.clear_error();
++					if (lan.host()) fprintf(stderr,"LAN: room listening on UDP %u\n",unsigned(lan.port()));
++				}
+ 			}});
+ 			page.items.push_back({"Find rooms", "Search this local network. No IP address is needed.", {}, {}, [&] {
+ 				if (lan_eligible() && ensure_lan_name() && lan.open(lan_name)) { lan.clear_error(); lan.search(); }
+ 			}});
++			if (const char *target = getenv("VR_LAN_TARGET"); target && *target) {
++				page.items.push_back({std::string("Join ") + target, "Connect directly to this host address and port.", {}, {}, [&, address = std::string(target)] {
++					if (lan_eligible() && ensure_lan_name() && lan.open(lan_name)) lan.join_address(address);
++				}});
++			}
+ 			if (lan.role() == LAN_SEARCHING) {
+ 				auto rooms = lan.rooms();
+ 				std::sort(rooms.begin(), rooms.end(), [](const auto &a, const auto &b) { return a.room < b.room; });
+@@ -2684,6 +2708,30 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
+ 				}};
+ 			name.below = [&] { return lan_name_error; };
+ 			page.items.push_back(std::move(name));
++			if (!lan_two_players) {
++				page.items.push_back({"Join by address", "Enter the host's IPv4 address and UDP port.",
++					[&] { return room_address + (editing_room_address ? "|" : ""); }, {}, [&] {
++						if (!lan_eligible() || !ensure_lan_name() || !lan.open(lan_name)) return;
++						editing_room_address = join_overlay.capture_text("Host IPv4:port   Enter to join   Esc to cancel",
++							[&](const SDL_Event &event) {
++								if (event.type == SDL_EVENT_TEXT_INPUT) {
++									std::string_view input(event.text.text);
++									if (input.find_first_not_of("0123456789.:") == input.npos && room_address.size() + input.size() <= 21)
++										room_address += input;
++								} else if (event.type == SDL_EVENT_KEY_DOWN) {
++									if (event.key.scancode == SDL_SCANCODE_BACKSPACE && !room_address.empty())
++										room_address.pop_back();
++									if (!event.key.repeat && (event.key.scancode == SDL_SCANCODE_RETURN || event.key.scancode == SDL_SCANCODE_KP_ENTER)) {
++										if (lan.join_address(room_address)) { editing_room_address = false; return true; }
++										join_overlay.toast(lan.error());
++									}
++								}
++								join_overlay.refresh();
++								return false;
++							}, [&] { editing_room_address = false; });
++						if (!editing_room_address) join_overlay.toast("Could not open keyboard input.");
++					}});
++			}
+ 		}
+ 		page.items.push_back(back_item());
+ 		return page;
+@@ -3109,8 +3157,9 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
+ 		if (offset > c.machine.nvram().size() || size > c.machine.nvram().size() - offset)
+ 			return lan.fail("Invalid LAN NVRAM settings range.");
+ 		if (!network_cabinet.begin(lan, model1_link::get32(bytes.data() + 8),
+-			c.game->lan_retirement_policy(), lan_capacity)) return false;
+-		lan_saved_eeprom.assign(c.machine.eeprom(), c.machine.eeprom() + model1::EEPROM_SIZE);
++			c.game->lan_retirement_policy(), lan_capacity, local_info->max_link_lead)) return false;
++		if (host_game().name == "vr") linked_cup.begin(lan.members(true), data_dir + "/linked-cup.txt");
++        lan_saved_eeprom.assign(c.machine.eeprom(), c.machine.eeprom() + model1::EEPROM_SIZE);
+ 		lan_saved_nvram_settings.assign(c.machine.nvram().begin() + offset, c.machine.nvram().begin() + offset + size);
+ 		if (!c.game->apply_lan_settings(bytes.subspan(13))) return lan.fail("Incompatible LAN race settings.");
+ 		c.host->standalone_cabinet = false;
+@@ -3332,7 +3381,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
+ 			if (members.size() < 2 || members.size() > size_t(lan_capacity) || !std::all_of(members.begin(), members.end(),
+ 					[](const auto &m) { return m.heard && m.status == 1; }) || shared.empty()) {
+ 				lan.fail(lan_two_players ? "Two ready players are needed. Finish any local games first." :
+-					"Two to four ready racers are needed. Finish any local races first.");
++					"Two to eight ready racers are needed. Finish any local races first.");
+ 			} else {
+ 				std::vector<uint8_t> start(13 + shared.size());
+ 				std::copy_n("M1LS", 4, start.begin());
+@@ -3376,6 +3425,7 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
+ 		}
+ 		if (lan_now >= next_lan_menu) {
+ 			join_overlay.update_page(lan_page());
++			if (join_overlay.is_open() && !linked_cup.lines().empty()) join_overlay.update_page(championship_page());
+ 			next_lan_menu = lan_now + 250;
+ 		}
+ 		// The desktop smoke tests use the same event timeline as the single-cabinet host.
+@@ -3402,6 +3452,15 @@ int run_two_cabinets(model1::regions regions, const std::string &data_dir, const
+ 								status.phase, status.participants,
+ 								join_overlay.is_open(), frames, cabinets[0]->game->can_join_local_cabinet(),
+ 								network_cabinet.paused(), network_cabinet.countdown(), network_cabinet.racers());
++						if (network_cabinet.active() && status.phase == 0x14 && host_game().name == "vr") {
++							auto &m = cabinets[0]->machine;
++							fprintf(stderr, "VR linked cars: course %u", m.read8(0x501934));
++							for (unsigned car = 0; car < std::min<unsigned>(status.participants, m1comm::max_cabinets); car++) {
++								const uint32_t base = 0x400d00 + car * 0x280;
++								fprintf(stderr, " %u@%08x", m.read32(base + 0x14), m.read32(base + 0x26));
++							}
++							fputc('\n', stderr);
++						}
+ 						fprintf(stderr, "two cabinets: status frame=%d cabinets=%d mode=%u phase=%02x join=%d role=%u fullscreen=%d arcade=%d icon=%d free_camera=%d\n",
+ 							frames, cabinet_count, cabinets[0]->machine.game_mode(),
+ 							status.phase, join_pending, status.role,
+diff --git i/src/host/model1_lan.h w/src/host/model1_lan.h
+index 1403d67..8722404 100644
+--- i/src/host/model1_lan.h
++++ w/src/host/model1_lan.h
+@@ -8,6 +8,11 @@
+ class model1_lan
+ {
+ public:
++	// Optional per-seat game data accompanies the cabinet's sequenced block.
++	using race_data = std::array<uint8_t,24>;
++	void publish_race_data(const race_data &data) { if (active()) { m_send_extra = true; m_extra[m_player-1] = data; } }
++	const race_data &race_data_for(int seat) const { return m_extra.at(seat); }
++	bool connected(int seat) const { return seat >= 0 && seat < m_count && (m_active_mask & (1u << seat)) != 0; }
+ 	bool active() const { return m_player != 0; }
+ 	int player() const { return m_player; }
+ 	int role() const { return m_player == 1 ? 1 : 2; }
+@@ -26,14 +31,19 @@ public:
+ 	}
+ 
+ 	bool begin(lan_session &session, uint32_t generation,
+-		std::function<m1comm::memory(m1comm::memory)> retire_peer = {}, int max_players = 4)
++		std::function<m1comm::memory(m1comm::memory)> retire_peer = {}, int max_players = 4, unsigned max_lead = 0)
+ 	{
+ 		const auto members = session.members(true);
+-		if (max_players < 2 || max_players > 4 || members.size() < 2 || members.size() > size_t(max_players) ||
++		if (max_players < 2 || unsigned(max_players) > m1comm::max_cabinets || members.size() < 2 || members.size() > size_t(max_players) ||
+ 			std::any_of(members.begin(), members.end(), [](const auto &m) { return m.gone; }))
+ 			return session.fail("Invalid or disconnected LAN cabinet roster.");
+ 		m_player = 0;
+ 		m_count = int(members.size());
++		m_send_extra = false;
++		m_extra = {};
++		m_peers.resize(m_count);
++		m_snapshots.resize(m_count);
++		m_max_lead = max_lead;
+ 		for (int i = 0; i < m_count; i++) {
+ 			m_ids[i] = members[i].id;
+ 			if (members[i].own) m_player = i + 1;
+@@ -59,6 +69,8 @@ public:
+ 		auto *board = machine.link();
+ 		if (board && board->ticks()) m_running = true;
+ 		const auto members = session.members(true);
++		if (!host() && members.empty() && session.role()==LAN_OFF)
++			return session.fail("The host disconnected. The linked game has ended.");
+ 		if (int(members.size()) != m_count || session.interrupted())
+ 			return session.fail("LAN session interrupted. The linked game has ended.");
+ 		for (int i = 0; i < m_count; i++)
+@@ -70,7 +82,10 @@ public:
+ 			const auto bytes = session.block(i);
+ 			const bool had_packet = m_peers[i].available();
+ 			const uint32_t previous_frame = m_peers[i].frame();
+-			if (!bytes.empty() && m_peers[i].take(bytes)) {
++			const bool has_extra = bytes.size() == model1_link::PACKET_SIZE + race_data{}.size();
++			const auto packet = std::span(bytes).first(has_extra ? model1_link::PACKET_SIZE : bytes.size());
++			if (m_peers[i].take(packet)) {
++				if (has_extra) std::copy_n(bytes.begin()+model1_link::PACKET_SIZE, m_extra[i].size(), m_extra[i].begin());
+ 				m_last_packet[i] = now;
+ 				if (!had_packet || previous_frame != m_peers[i].frame()) m_last_progress[i] = now;
+ 			}
+@@ -91,7 +106,8 @@ public:
+ 				if ((m_active_mask & (1u << i)) && (members[i].gone ||
+ 					now > m_last_packet[i] + (m_peers[i].available() ? 3000 : 15000) ||
+ 					(!paused() && board && now > m_last_progress[i] + 3000 &&
+-						uint32_t(m_peers[i].frame() - uint32_t(board->ticks())) >= 0x80000000u))) {
++						uint32_t(board->ticks() - m_peers[i].frame()) > m_max_lead &&
++						uint32_t(board->ticks() - m_peers[i].frame()) < 0x80000000u))) {
+ 					m_active_mask &= uint8_t(~(1u << i));
+ 					fprintf(stderr, "LAN: cabinet %d disconnected; %d players remain (gone=%d data=%d frame=%u/%llu)\n",
+ 						i + 1, racers(), members[i].gone, m_peers[i].available(), m_peers[i].frame(),
+@@ -117,8 +133,14 @@ public:
+ 			(now >= m_next_publish || board->ticks() != m_published_frame)) {
+ 			if (m_published_frame == UINT64_MAX)
+ 				fprintf(stderr, "LAN: cabinet %d board ready (role=%d)\n", m_player, role());
+-			session.publish(model1_link::encode(board->snapshot(), m_generation, m_sequence++,
+-				m_pause_step, m_pause_epoch, uint8_t(m_player), m_active_mask, uint32_t(board->ticks())));
++			const auto packet = model1_link::encode(board->snapshot(), m_generation, m_sequence++,
++				m_pause_step, m_pause_epoch, uint8_t(m_player), m_active_mask, uint32_t(board->ticks()));
++			if (m_send_extra) {
++				std::array<uint8_t, packet.size()+race_data{}.size()> message;
++				std::copy(packet.begin(),packet.end(),message.begin());
++				std::copy(m_extra[m_player-1].begin(),m_extra[m_player-1].end(),message.begin()+packet.size());
++				session.publish(message);
++			} else session.publish(packet);
+ 			m_next_publish = now + 16;
+ 			m_published_frame = board->ticks();
+ 		} else if (now >= m_next_publish) {
+@@ -132,29 +154,30 @@ public:
+ 	{
+ 		const auto *board = machine.link();
+ 		if (!board || !board->ready() || board->snapshot()[1] != role()) return true;
+-		for (int i = 0; i < m_count; i++)
+-			if (i != m_player - 1 && (m_active_mask & (1u << i)) &&
+-				(!m_peers[i].available() || uint32_t(m_peers[i].frame() - uint32_t(board->ticks())) >= 0x80000000u))
+-				return false;
++		for (int i = 0; i < m_count; i++) {
++			if (i == m_player - 1 || !(m_active_mask & (1u << i))) continue;
++			if (!m_peers[i].available()) return false;
++			const uint32_t lead = uint32_t(board->ticks()) - m_peers[i].frame();
++			if (lead < 0x80000000u && lead > m_max_lead) return false;
++		}
+ 		return true;
+ 	}
+ 	void exchange(model1 &machine)
+ 	{
+ 		auto *board = machine.link();
+ 		if (!board || !board->ready() || board->snapshot()[1] != role()) return;
+-		std::array<m1comm::memory, 4> snapshots{};
+ 		for (int i = 0; i < m_count; i++) {
+-			if (i == m_player - 1) snapshots[i] = board->snapshot();
++			if (i == m_player - 1) m_snapshots[i] = board->snapshot();
+ 			else if (!(m_active_mask & (1u << i))) {
+ 				if (!m_retire_peer)
+ 					throw std::logic_error("LAN session cannot retire a cabinet without a game policy");
+-				snapshots[i] = m_retire_peer(m_peers[i].memory());
++				m_snapshots[i] = m_retire_peer(m_peers[i].memory());
+ 			} else {
+ 				if (!m_peers[i].available()) return;
+-				snapshots[i] = m_peers[i].memory();
++				m_snapshots[i] = m_peers[i].memory();
+ 			}
+ 		}
+-		board->tick_group(unsigned(m_player), std::span(snapshots).first(m_count));
++		board->tick_group(unsigned(m_player), m_snapshots);
+ 		m_running = true;
+ 	}
+ 	void run_frame(model1 &machine)
+@@ -178,10 +201,14 @@ private:
+ 		m_step_started = now;
+ 	}
+ 	int m_player = 0, m_count = 0;
++	unsigned m_max_lead = 0;
++	bool m_send_extra = false;
++	std::array<race_data,m1comm::max_cabinets> m_extra{};
+ 	uint32_t m_generation = 0, m_sequence = 0;
+-	std::array<uint32_t, 4> m_ids{};
+-	std::array<model1_link::receiver, 4> m_peers;
+-	std::array<uint64_t, 4> m_last_packet{}, m_last_progress{};
++	std::array<uint32_t, m1comm::max_cabinets> m_ids{};
++	std::vector<model1_link::receiver> m_peers;
++	std::vector<m1comm::memory> m_snapshots;
++	std::array<uint64_t, m1comm::max_cabinets> m_last_packet{}, m_last_progress{};
+ 	bool m_running = false, m_received = false, m_resume_requested = false;
+ 	uint8_t m_pause_step = 0, m_active_mask = 0;
+ 	uint32_t m_pause_epoch = 0;
+diff --git i/third_party/arcade-lan/include/arcade_lan.h w/third_party/arcade-lan/include/arcade_lan.h
+index 06b4498..dfc8a5b 100644
+--- i/third_party/arcade-lan/include/arcade_lan.h
++++ w/third_party/arcade-lan/include/arcade_lan.h
+@@ -1,6 +1,6 @@
+ /**
+  *    Name:        arcade_lan.h
+- *    Description: a game over the local network: rooms of up to four devices, found by their beacons, and their game
++ *    Description: a game over the local network: rooms of up to eight devices, found by their beacons, and their game
+  *                 played in lockstep through the room's host (every device runs the same frames with every player's
+  *                 inputs), or linked (each device runs its own game and sends the others a block of its own each
+  *                 frame, as linked cabinets do)
+@@ -47,8 +47,8 @@
+ extern "C" {
+ #endif
+ 
+-#define LAN_DEVICES         4      /* a room's devices, at most */
+-#define LAN_PLAYERS         4      /* a room's players (its slots), at most */
++#define LAN_DEVICES         8      /* a room's devices, at most */
++#define LAN_PLAYERS         4      /* lockstep input slots, at most */
+ #define LAN_INPUT_BYTES     4      /* a player's input at a frame, at most */
+ #define LAN_NAME_LENGTH     10     /* a device's name: A-Z, 0-9, '.', '-' and spaces */
+ #define LAN_ROOMS           8      /* the rooms a search keeps */
+@@ -76,6 +76,8 @@ typedef struct
+ 	uint16_t seek_port;    /* where a room's host hears the devices that look for rooms and hear no broadcast: the
+ 	                          port after beacon_port unless given */
+ 	int max_devices;      /* local extension: host capacity, 0 for LAN_DEVICES */
++	bool via_host;        /* LAN_LINK: guests exchange all cabinet blocks through the host */
++	uint16_t host_port;   /* preferred room port, or zero for an ephemeral port */
+ } lan_config;
+ 
+ typedef struct lan_device lan_device;
+diff --git i/third_party/arcade-lan/src/lan.c w/third_party/arcade-lan/src/lan.c
+index f97610f..737be8d 100644
+--- i/third_party/arcade-lan/src/lan.c
++++ w/third_party/arcade-lan/src/lan.c
+@@ -575,7 +575,7 @@ static void put_beacon(const lan_device *device, writer *out)
+ 	put_name(out, device->name);
+ 	put8(out, (uint32_t)device->member_count);
+ 	put8(out, (uint32_t)room_players(device));
+-	put8(out, device->role == LAN_PLAYING && !linked(device) ? 1u : 0u);    /* (a linked room takes devices) */
++	put8(out, device->role == LAN_PLAYING && (!linked(device) || device->config.via_host) ? 1u : 0u);    /* (a linked room takes devices) */
+ }
+ 
+ static void send_beacon(lan_device *device)
+@@ -662,8 +662,8 @@ static void send_list(lan_device *device)
+ 		put8(&out, (uint32_t)who->players);
+ 		put8(&out, (who->gone ? MEMBER_GONE : 0u)
+ 			| (index && device->clock - who->heard > SILENT_FRAMES ? MEMBER_SILENT : 0u));
+-		put32(&out, index ? who->address.ip : 0u);
+-		put16(&out, index ? who->address.port : 0u);
++		put32(&out, index && !device->config.via_host ? who->address.ip : 0u);
++		put16(&out, index && !device->config.via_host ? who->address.port : 0u);
+ 		put8(&out, index ? who->status : device->status);
+ 	}
+ 	for (int index = 1; index < device->member_count; index++)
+@@ -694,6 +694,8 @@ static void send_start(lan_device *device, lan_address to)
+ 	{
+ 		put32(&out, linked(device) ? device->game[index].id : device->members[index].id);
+ 		put8(&out, (uint32_t)(linked(device) ? device->game[index].players : device->members[index].players));
++        if (device->config.via_host && linked(device))
++            put_name(&out, device->game[index].name);
+ 	}
+ 	put16(&out, (uint32_t)device->settings_size);
+ 	for (size_t at = 0; at < device->settings_size; at++)
+@@ -909,13 +911,16 @@ static void heard_join(lan_device *device, reader *in, uint32_t sender, lan_addr
+ 	index = member_index(device, sender);
+ 	if (index >= 0)
+ 	{
++		if (device->config.via_host && (from.ip != device->members[index].address.ip ||
++			from.port != device->members[index].address.port))
++			return;
+ 		device->members[index].address = from;
+ 		device->members[index].heard = device->clock;
+ 		device->members[index].status = status;
+ 		device->list_changed = true;    /* (its JOIN again: the list it has not had) */
+ 		return;
+ 	}
+-	if (device->role == LAN_PLAYING && !linked(device))
++	if (device->role == LAN_PLAYING && (!linked(device) || device->config.via_host))
+ 	{
+ 		send_refused(device, from, REFUSED_PLAYING);
+ 		return;
+@@ -1036,8 +1041,10 @@ static void heard_start(lan_device *device, reader *in)
+ 	{
+ 		members[index].id = get32(in);
+ 		members[index].players = (int)get8(in);
+-	}
+-	size = get16(in);
++        if (device->config.via_host && linked(device))
++            get_name(in, members[index].name);
++    }
++    size = get16(in);
+ 	if (size > LAN_SETTINGS_MOST)
+ 		return;
+ 	for (size_t at = 0; at < size; at++)
+@@ -1063,7 +1070,12 @@ static void heard_start(lan_device *device, reader *in)
+ 		device->settings_size = size;
+ 		device->serial = serial;
+ 		start_link(device, ids, players, count);
+-		host = link_member_of(device, device->members[0].id);
++        /* START can overtake the last lobby LIST. Freeze the same names at
++           every cabinet even when a new guest arrived just before launch. */
++        if (device->config.via_host)
++            for (int index = 0; index < count; index++)
++                memcpy(device->game[index].name, members[index].name, sizeof(members[index].name));
++        host = link_member_of(device, device->members[0].id);
+ 		if (host)
+ 			send_block(device, host, NULL, 0);    /* (its answer) */
+ 		return;
+@@ -1171,7 +1183,7 @@ static void heard_leave(lan_device *device, int index)
+ }
+ 
+ /* LAN_LINK: a device's block, or its answer to the START (none), straight from it: kept as its newest */
+-static void heard_block(lan_device *device, reader *in, uint32_t sender, lan_address from)
++static bool heard_block(lan_device *device, reader *in, uint32_t sender, lan_address from)
+ {
+ 	uint8_t block[LAN_BLOCK_MOST];
+ 	const uint8_t serial = (uint8_t)get8(in);
+@@ -1180,16 +1192,16 @@ static void heard_block(lan_device *device, reader *in, uint32_t sender, lan_add
+ 	const int index = member_index(device, sender);
+ 	link_member *who;
+ 
+-	if (size > LAN_BLOCK_MOST)
+-		return;
++	if (size > LAN_BLOCK_MOST || size != in->size - in->at)
++		return false;
+ 	for (size_t at = 0; at < size; at++)
+ 		block[at] = (uint8_t)get8(in);
+ 	who = link_member_of(device, sender);
+ 	if (in->short_of || device->role != LAN_PLAYING || serial != device->serial || !who || who->gone)
+-		return;
++		return false;
+ 	if (who->direct && (who->address.ip != from.ip || who->address.port != from.port)
+ 		&& (who->address.port != from.port || from.ip >> 24 != 127u))
+-		return;    /* Only a same-port loopback route can replace a confirmed address. */
++		return false;    /* Only a same-port loopback route can replace a confirmed address. */
+ 	who->address = from;
+ 	who->direct = true;
+ 	who->heard = device->clock;
+@@ -1202,6 +1214,7 @@ static void heard_block(lan_device *device, reader *in, uint32_t sender, lan_add
+ 		memcpy(who->block, block, size);
+ 		who->block_size = size;
+ 	}
++	return true;
+ }
+ 
+ /* Where a datagram came: the device's own socket, the beacons' port, the seeks' */
+@@ -1249,7 +1262,8 @@ static void take_datagram(lan_device *device, const uint8_t *bytes, size_t size,
+ 			return;
+ 		}
+ 		index = member_index(device, sender);
+-		if (index <= 0)
++		if (index <= 0 || (device->config.via_host &&
++			(from.ip != device->members[index].address.ip || from.port != device->members[index].address.port)))
+ 			return;
+ 		device->members[index].heard = device->clock;
+ 		device->members[index].address = from;
+@@ -1257,14 +1271,25 @@ static void take_datagram(lan_device *device, const uint8_t *bytes, size_t size,
+ 			heard_input(device, &in, &device->members[index]);
+ 		else if (kind == PACKET_LEAVE)
+ 			heard_leave(device, index);
+-		else if (kind == PACKET_BLOCK && linked(device))
+-			heard_block(device, &in, sender, from);
++		else if (kind == PACKET_BLOCK && linked(device) && heard_block(device, &in, sender, from)
++			&& device->config.via_host)
++		{
++			// Forward the validated block with its original cabinet ID and sequence.
++			writer out;
++			memcpy(out.bytes, bytes, size);
++			out.size = size;
++			for (int peer = 1; peer < device->game_count; peer++)
++				if (device->game[peer].id != sender && !device->game[peer].gone)
++					send_datagram(device, device->game[peer].address, &out);
++		}
+ 		return;
+ 	}
+ 	/* a client: only its host (joined by its address, its room as its first answer says) */
+ 	if (device->role == LAN_JOINING && device->room == 0 && from.ip == device->host_address.ip
+ 		&& from.port == device->host_address.port)
+ 		device->room = room;
++	if (device->config.via_host && (device->host_address.ip != from.ip || device->host_address.port != from.port))
++		return;
+ 	/* LAN_LINK: the game's devices too, straight from each (a block; a LEAVE: gone at once); the host where its
+ 	   blocks come from, if that is not where the room's list said */
+ 	if (linked(device) && room == device->room && device->member_count > 0
+@@ -1450,7 +1475,7 @@ void lan_update(lan_device *device)
+ 				if (device->member_count > 0 && device->clock - device->members[0].heard > LOST_FRAMES)
+ 				{
+ 					/* (LAN_LINK: the next device of the list hosts the room on) */
+-					if (!linked(device) || !take_over(device))
++					if (!linked(device) || device->config.via_host || !take_over(device))
+ 					{
+ 						leave_room(device, LAN_OFF);
+ 						set_problem(device, HOST_GONE);
+@@ -1558,6 +1583,15 @@ bool lan_host(lan_device *device)
+ 		return false;
+ 	lan_leave(device);
+ 	stop_searching(device);
++	if (device->config.host_port && lan_udp_port(device->socket) != device->config.host_port)
++	{
++		lan_socket preferred = lan_udp_open(device->config.host_port, false);
++		if (preferred != LAN_NO_SOCKET)
++		{
++			lan_udp_close(device->socket);
++			device->socket = preferred;
++		}
++	}
+ 	device->room = device->id;
+ 	device->member_count = 1;
+ 	memset(&device->members[0], 0, sizeof(device->members[0]));
+@@ -1627,7 +1661,7 @@ void lan_leave(lan_device *device)
+ 	else if (device->role == LAN_JOINING || device->role == LAN_IN_ROOM || device->role == LAN_PLAYING)
+ 		for (int copy = 0; copy < LEAVE_COPIES; copy++)
+ 			send_leave(device, device->host_address);
+-	if (linked(device) && device->role == LAN_PLAYING)
++	if (linked(device) && !device->config.via_host && device->role == LAN_PLAYING)
+ 	{
+ 		/* (the game's devices hear it too: gone at once) */
+ 		for (int copy = 0; copy < LEAVE_COPIES; copy++)
+@@ -1857,6 +1891,11 @@ void lan_publish(lan_device *device, const void *block, size_t size)
+ 		memcpy(own->block, block, size);
+ 	own->block_size = size;
+ 	own->status = device->status;
++	if (device->config.via_host && !lan_hosting(device))
++	{
++		send_block(device, &device->game[0], own->block, size);
++		return;
++	}
+ 	for (int index = 0; index < device->game_count; index++)
+ 		if (device->game[index].id != device->id && !device->game[index].gone)
+ 			send_block(device, &device->game[index], own->block, size);
+diff --git i/third_party/arcade-lan/src/lan_udp.c w/third_party/arcade-lan/src/lan_udp.c
+index 4dbbed2..2b1cdcb 100644
+--- i/third_party/arcade-lan/src/lan_udp.c
++++ w/third_party/arcade-lan/src/lan_udp.c
+@@ -99,6 +99,10 @@ lan_socket lan_udp_open(uint16_t port, bool shared)
+ #endif
+ 	}
+ 	memset(&address, 0, sizeof(address));
++
++#ifdef __vita__
++	address.sin_len = sizeof(address);
++#endif
+ 	address.sin_family = AF_INET;
+ 	address.sin_port = htons(port);
+ 	address.sin_addr.s_addr = htonl(INADDR_ANY);
+@@ -142,6 +146,10 @@ bool lan_udp_send(lan_socket socket, lan_address to, const void *data, size_t si
+ 	if (socket == LAN_NO_SOCKET)
+ 		return false;
+ 	memset(&address, 0, sizeof(address));
++
++#ifdef __vita__
++	address.sin_len = sizeof(address);
++#endif
+ 	address.sin_family = AF_INET;
+ 	address.sin_port = htons(to.port);
+ 	address.sin_addr.s_addr = htonl(to.ip);
+@@ -157,7 +165,12 @@ size_t lan_udp_receive(lan_socket socket, void *data, size_t room, lan_address *
+ 	{
+ 		struct sockaddr_in sender;
+ 		socklen_t sender_size = sizeof(sender);
+-		const int got = (int)recvfrom(socket, (char *)data, (int)room, 0, (struct sockaddr *)&sender, &sender_size);
++#ifdef __vita__
++		const int receive_flags = MSG_DONTWAIT;
++#else
++		const int receive_flags = 0;
++#endif
++		const int got = (int)recvfrom(socket, (char *)data, (int)room, receive_flags, (struct sockaddr *)&sender, &sender_size);
+ 
+ 		if (got > 0)
+ 		{
+diff --git 1/src/games/vr/cup_scoring.h 2/src/games/vr/cup_scoring.h
+new file mode 100644
+index 0000000..343bdbd
+--- /dev/null
++++ 2/src/games/vr/cup_scoring.h
+@@ -0,0 +1,45 @@
++#pragma once
++#include <stdbool.h>
++#include <stdint.h>
++#include <string.h>
++
++enum { VR_CUP_DRIVERS=8 };
++typedef struct { int points, place, finishes[VR_CUP_DRIVERS]; } VRStanding;
++
++static inline int vr_compare_standings(const VRStanding *a,const VRStanding *b)
++{
++    if (a->points!=b->points) return a->points-b->points;
++    for (int i=0;i<VR_CUP_DRIVERS;i++)
++        if (a->finishes[i]!=b->finishes[i]) return a->finishes[i]-b->finishes[i];
++    return 0;
++}
++
++static inline bool vr_score_cup(unsigned drivers,const int32_t ticks[3][VR_CUP_DRIVERS],
++                      VRStanding standings[VR_CUP_DRIVERS])
++{
++    static const int points[VR_CUP_DRIVERS]={10,8,6,5,4,3,2,1};
++    if (!drivers || drivers>VR_CUP_DRIVERS || !ticks || !standings) return false;
++    memset(standings,0,sizeof(*standings)*VR_CUP_DRIVERS);
++    for (unsigned c=0;c<3;c++) {
++        bool complete=true;
++        for (unsigned i=0;i<drivers;i++) {
++            if (ticks[c][i]<-1) return false;
++            if (ticks[c][i]==-1) complete=false;
++        }
++        if (!complete) continue;
++        for (unsigned i=0;i<drivers;i++) {
++            if (ticks[c][i]==0) continue;
++            int ahead=0;
++            for (unsigned j=0;j<drivers;j++)
++                if (ticks[c][j]>0 && ticks[c][j]<ticks[c][i]) ++ahead;
++            standings[i].points+=points[ahead];
++            standings[i].finishes[ahead]++;
++        }
++    }
++    for (unsigned i=0;i<drivers;i++) {
++        standings[i].place=1;
++        for (unsigned j=0;j<drivers;j++)
++            if (vr_compare_standings(&standings[j],&standings[i])>0) standings[i].place++;
++    }
++    return true;
++}
+diff --git 1/src/games/vr/room_cup.h 2/src/games/vr/room_cup.h
+new file mode 100644
+index 0000000..bb29160
+--- /dev/null
++++ 2/src/games/vr/room_cup.h
+@@ -0,0 +1,143 @@
++#pragma once
++#include "cup_scoring.h"
++#include "../../host/model1_lan.h"
++#include <limits>
++
++namespace game::vr {
++class room_cup {
++public:
++    void begin(const std::vector<lan_member> &members, std::string path)
++    {
++        *this = {};
++        if (members.empty() || members.size() > VR_CUP_DRIVERS) return;
++        output = std::move(path);
++        for (const auto &member : members) {
++            names.emplace_back(member.name);
++            if (member.own) temporary = output + "." + std::to_string(member.id) + ".tmp";
++        }
++        refresh_lines();
++    }
++
++    void update(model1 &machine, model1_lan &link)
++    {
++        if (names.empty() || !link.active()) return;
++        const int phase = machine.read8(0x501138);
++        const int course = machine.read8(0x501934);
++        const uint32_t ticks = phase == 0x19 ? machine.read32(0x501168) : 0;
++        record(phase, course, ticks, machine.cheats());
++        link.publish_race_data(local);
++        bool changed = false;
++        for (unsigned i = 0; i < names.size(); ++i) {
++            auto data = link.race_data_for(i);
++            if (!link.connected(i)) {
++                for (int c = 0; c < 3; ++c)
++                    if (!model1_link::get32(data.data()+4*c))
++                        model1_link::put32(data.data()+4*c, 1);
++            }
++            if (data != scores[i]) { scores[i] = data; changed = true; }
++        }
++        if (changed) {
++            refresh_lines();
++            if (!save()) std::fprintf(stderr, "Could not save linked cup to %s\n", output.c_str());
++        }
++    }
++
++    const std::vector<std::string> &lines() const { return display; }
++
++private:
++    using data_type = model1_lan::race_data;
++    // First three words hold the cup attempt on each course (0 pending, 1 DNF,
++    // time + 1 for a finish). The last three hold the driver's room records.
++    void record(int phase, int rom_course, uint32_t ticks, bool cheats)
++    {
++        if (phase <= 0x10) { grid = -1; raced = invalid = false; return; }
++        if (rom_course > 2) return;
++        const int course = (rom_course + 1) % 3;
++        if (phase == 0x12 && grid != course) { grid = course; raced = invalid = false; }
++        if (grid != course) return;
++        invalid |= cheats;
++        if (phase == 0x14) raced = true;
++        if (!raced || (phase != 0x19 && phase != 0x1c)) return;
++        if (phase == 0x19 && !ticks) return;
++        if (phase == 0x1c || invalid || ticks >= std::numeric_limits<int32_t>::max()) ticks = 0;
++        auto *first = local.data() + 4*course;
++        auto *best = first + 12;
++        if (!model1_link::get32(first)) model1_link::put32(first, ticks + 1);
++        if (ticks && (!model1_link::get32(best) || ticks < model1_link::get32(best)))
++            model1_link::put32(best, ticks);
++        grid = -1;
++        raced = false;
++    }
++
++    static std::string time_string(uint32_t ticks)
++    {
++        const unsigned hundredths = unsigned(uint64_t(ticks)*100/30);
++        char text[32];
++        std::snprintf(text, sizeof(text), "%u:%02u.%02u", hundredths/6000, (hundredths/100)%60, hundredths%100);
++        return text;
++    }
++
++    void refresh_lines()
++    {
++        int32_t times[3][VR_CUP_DRIVERS]{};
++        unsigned complete = 0;
++        for (int c = 0; c < 3; ++c) {
++            bool pending = false;
++            for (unsigned i = 0; i < names.size(); ++i) {
++                uint32_t value = model1_link::get32(scores[i].data()+4*c);
++                times[c][i] = int32_t(std::min(value,uint32_t(INT32_MAX)))-1;
++                pending |= times[c][i] < 0;
++            }
++            if (!pending) ++complete;
++        }
++        VRStanding standings[VR_CUP_DRIVERS];
++        vr_score_cup(unsigned(names.size()), times, standings);
++        display = {"Room championship   " + std::to_string(complete) + "/3 rounds scored",
++                   "Place  Cabinet / driver       Pts   Forest  Bridge  Acrop."};
++        for (unsigned place = 1; place <= names.size(); ++place) {
++            for (unsigned i = 0; i < names.size(); ++i) {
++                if (unsigned(standings[i].place) != place) continue;
++                char prefix[80];
++                std::snprintf(prefix,sizeof(prefix),"%3u    %u %-18.18s %3d",place,i+1,names[i].c_str(),standings[i].points);
++                std::string row(prefix);
++                for (int c = 0; c < 3; ++c) {
++                    const int t = times[c][i];
++                    const auto s = t < 0 ? "-" : t == 0 ? "DNF" : time_string(unsigned(t));
++                    row.append(1,' ').append(s.size()<7 ? 7-s.size() : 0,' ').append(s);
++                }
++                display.push_back(std::move(row));
++            }
++        }
++        display.emplace_back("Room records");
++        const char *courses[] = {"Big Forest", "Bay Bridge", "Acropolis"};
++        for (int c = 0; c < 3; ++c) {
++            uint32_t best = 0;
++            std::string holders;
++            for (unsigned i = 0; i < names.size(); ++i) {
++                const auto ticks = model1_link::get32(scores[i].data()+12+4*c);
++                if (!ticks || (best && ticks > best)) continue;
++                if (!best || ticks < best) { best = ticks; holders.clear(); }
++                holders += (holders.empty() ? "#" : ", #") + std::to_string(i+1);
++            }
++            display.emplace_back(std::string(courses[c]) + "   " + (best ? time_string(best)+"   "+holders : "-"));
++        }
++    }
++
++    bool save() const
++    {
++        FILE *f = std::fopen(temporary.c_str(),"w");
++        if (!f) return false;
++        bool ok = true;
++        for (const auto &line : display) if (std::fprintf(f,"%s\n",line.c_str()) < 0) ok = false;
++        const bool closed = std::fclose(f) == 0;
++        return ok && closed && std::rename(temporary.c_str(),output.c_str()) == 0;
++    }
++
++    int grid = -1;
++    bool raced = false, invalid = false;
++    data_type local{};
++    std::array<data_type, VR_CUP_DRIVERS> scores{};
++    std::vector<std::string> names, display;
++    std::string output, temporary;
++};
++}

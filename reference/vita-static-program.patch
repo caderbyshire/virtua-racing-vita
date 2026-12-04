@@ -1,0 +1,66 @@
+--- a/src/rt/rec_rt.cpp
++++ b/src/rt/rec_rt.cpp
+@@ -13,6 +13,10 @@
+ #include <algorithm>
+ #include <set>
+ #include <string>
++
++#ifdef __vita__
++extern const rec_entry *vr_native_entry(uint32_t pc);
++#endif
+ 
+ namespace rec {
+ 
+@@ -110,6 +114,7 @@
+ 	}
+ }
+ 
++#ifndef __vita__
+ static bool is_call_op(uint8_t op) { return op == 0x48 || op == 0x49 || op == 0xe8 || op == 0xe9 || op == 0xf8 || op == 0xf9 || op == 0xc9; }
+ static bool is_ret_op(uint8_t op) { return op == 0xca || op == 0xe2 || op == 0xe3 || op == 0xfa || op == 0xfb || op == 0xea || op == 0xeb; }
+ 
+@@ -139,6 +144,8 @@
+ 	}
+ }
+ 
++#endif
++
+ void use_table(const rec_entry *t, size_t n, std::shared_ptr<const void> owner,
+ 	std::function<bool(uint32_t)> resolve)
+ {
+@@ -166,6 +173,17 @@
+ 
+ void call(uint32_t addr)
+ {
++#ifdef __vita__
++	if (const rec_entry *entry = vr_native_entry(addr)) {
++		entry->fn(*cpu);
++		return;
++	}
++	// Leave the game stack suspended. The frontend reports the missing
++	// offline entry and closes the board without executing ROM as instructions.
++	active->first_fallback = addr;
++	++active->fallbacks;
++	for (;;) yield();
++#else
+ 	const rec_entry *table = active->table;
+ 	const rec_entry *e = std::lower_bound(table, table + active->table_size, addr,
+ 		[](const rec_entry &a, uint32_t v) { return a.addr < v; });
+@@ -176,6 +194,7 @@
+ 		active->fallbacks++;
+ 		interpret_until_return(addr);
+ 	}
++#endif
+ }
+ 
+ void leave(uint32_t fn, uint32_t to)
+@@ -259,6 +278,9 @@
+ 
+ void run(int n)
+ {
++#ifdef __vita__
++	if (active->fallbacks) return;
++#endif
+ 	cycles += n;   // the last slice's overrun carries, as on MAME's scheduler
+ #if defined(__vita__) || defined(VR_TEST_HOST_STACK)
+ 	for (;;) {

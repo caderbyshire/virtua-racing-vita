@@ -1,0 +1,97 @@
+--- a/src/machine/model1_interp.cpp
++++ b/src/machine/model1_interp.cpp
+@@ -2294,12 +2294,13 @@
+ 		return o;
+ 	};
+ 	// each part of y: x's part it is (-1: none), and where x had it on screen
+-	auto older_views = [&](const logic_frame &x, const logic_frame &y, std::vector<int> &match, std::vector<glm::mat4> &view, std::vector<char> &known) {
++	auto older_views = [&](const logic_frame &x, const logic_frame &y, const glm::mat4 &ix, const glm::mat4 &iy,
++	                       std::vector<int> &match, std::vector<glm::mat4> &view, std::vector<char> &known) {
+ 		const size_t ny = y.slots.size();
+ 		match.assign(ny, -1);
+ 		view.assign(ny, glm::mat4(1));
+ 		known.assign(ny, 0);
+-		const owners_t oy = by_owner(y);
++		owners_t oy;
+ 		// Equal owner, first-model and overlay sequences give exactly the same
+ 		// ordinal matches, including repeated models on the same car.
+ 		const bool same_layout = x.slots.size() == ny &&
+@@ -2311,6 +2312,7 @@
+ 			for (size_t i = 0; i < ny; ++i)
+ 				if (!y.slots[i].polys.empty() || y.slots[i].screen_space) match[i] = int(i);
+ 		} else {
++			oy = by_owner(y);
+ 			const owners_t ox = by_owner(x);
+ 			for (const auto &[owner, ys] : oy) {
+ 				auto it = ox.find(owner);
+@@ -2345,13 +2347,20 @@
+ 				match[i] = m != shown.end() && k < m->second.size() ? int(m->second[k]) : -1;
+ 			}
+ 		}
+-		const glm::mat4 cx = camera(x), iy = glm::affineInverse(camera(y)), ix = glm::affineInverse(cx);
++		const glm::mat4 cx = camera(x);
+ 		const glm::mat4 older_camera = cx * iy;
+-		std::unordered_map<uint32_t, int> uses;      // each model's parts in both lists
+-		for (const slot &sl : x.slots) if (!sl.polys.empty()) uses[sl.polys[0]]++;
+-		for (const slot &sl : y.slots) if (!sl.polys.empty()) uses[sl.polys[0]]++;
++		// Count occurrences only when a world part needs to recover its older model.
++		std::unordered_map<uint32_t, int> uses;
++		auto occurs_twice = [&](uint32_t model) {
++			if (uses.empty()) {
++				for (const slot &sl : x.slots) if (!sl.polys.empty()) ++uses[sl.polys[0]];
++				for (const slot &sl : y.slots) if (!sl.polys.empty()) ++uses[sl.polys[0]];
++			}
++			return uses[model] == 2;
++		};
++		bool needs_record_pose = false;
+ 		for (size_t i = 0; i < ny; i++) {           // (one a record drew in the older list)
+-			if (y.slots[i].owner != 1 || match[i] >= 0 || y.slots[i].polys.empty() || uses[y.slots[i].polys[0]] != 2) continue;
++			if (y.slots[i].owner != 1 || match[i] >= 0 || y.slots[i].polys.empty() || !occurs_twice(y.slots[i].polys[0])) continue;
+ 			for (size_t q = 0; q < x.slots.size(); q++)
+ 				if (!x.slots[q].polys.empty() && x.slots[q].polys[0] == y.slots[i].polys[0]) match[i] = int(q);
+ 		}
+@@ -2375,17 +2384,27 @@
+ 					const float close = 0.01f * std::max(std::fabs(at.z), 0.1f);
+ 					const glm::mat4 own = to_mat(x.slots[match[i]].mat);
+ 					const float by_own = glm::length(glm::vec3(own[3]) - at), by_camera = glm::length(glm::vec3(view[i][3]) - at);
+-					if (by_camera > close && (by_own <= close || (uses[sy.polys[0]] == 2 && by_own < 0.25f * by_camera))) view[i] = own;
++					if (by_camera > close && (by_own <= close || (by_own < 0.25f * by_camera && occurs_twice(sy.polys[0])))) view[i] = own;
+ 					else match[i] = -1;
+ 				}
+ 				continue;
+ 			}
+-			if (match[i] < 0) continue;
++			if (match[i] < 0) {
++				if (sy.owner >= 2) needs_record_pose = true;
++				continue;
++			}
+ 			view[i] = to_mat(x.slots[match[i]].mat);
+ 			known[i] = 1;
+ 			// a record's part that went far in the world: the record used for another thing
+-			if (sy.owner >= 2 && glm::length(glm::vec3((ix * view[i])[3]) - glm::vec3((iy * to_mat(sy.mat))[3])) > 20) match[i] = -1, known[i] = 0;
+-		}
++			if (sy.owner >= 2 && glm::length(glm::vec3((ix * view[i])[3]) - glm::vec3((iy * to_mat(sy.mat))[3])) > 20) {
++				match[i] = -1;
++				known[i] = 0;
++				needs_record_pose = true;
++			}
++		}
++		// Complete records already have every part in its older view.
++		if (!needs_record_pose) return;
++		if (same_layout) oy = by_owner(y);
+ 		for (const auto &[owner, ys] : oy) {
+ 			if (owner < 2) continue;
+ 			int lead = -1;
+@@ -2408,10 +2427,10 @@
+ 	const auto paired = [&](const logic_frame &x,const logic_frame &y) -> const record_views & {
+ 		if (!y.previous_views || y.previous_views->older != x.id || !x.id) {
+ 			auto result = std::make_shared<record_views>();
+-			older_views(x,y,result->match,result->view,result->known);
+-			result->world.resize(y.slots.size());
+ 			const auto x_inverse=glm::affineInverse(camera(x));
+ 			const auto y_inverse=glm::affineInverse(camera(y));
++			older_views(x,y,x_inverse,y_inverse,result->match,result->view,result->known);
++			result->world.resize(y.slots.size());
+ 			for (size_t i=0;i<y.slots.size();++i) {
+ 				const auto &slot=y.slots[i];
+ 				if (!result->known[i] || slot.polys.empty() || overlay(slot)) continue;

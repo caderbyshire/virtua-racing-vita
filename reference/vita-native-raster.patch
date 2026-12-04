@@ -1,0 +1,75 @@
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -7,6 +7,9 @@
+ #include <bit>
+ #include <cstdio>
+ #include <cstdlib>
++#if defined(__vita__) && defined(__ARM_NEON)
++#include <arm_neon.h>
++#endif
+ // license:BSD-3-Clause
+ // copyright-holders:Olivier Galibert
+ 
+@@ -192,15 +195,26 @@
+ 	p->s.y = int32_t(p->fy);
+ }
+ 
++static inline void fill_solid_row(bitmap_rgb32 &bitmap, int x1, int x2, int y, uint32_t color)
++{
++	if (x1 > x2) return;
++	uint32_t *pixel = &bitmap.pix(y) + x1;
++	int count = x2 - x1 + 1;
++#if defined(__vita__) && defined(__ARM_NEON)
++	const auto four = vdupq_n_u32(color);
++	while (count >= 4) {
++		vst1q_u32(pixel, four);
++		pixel += 4;
++		count -= 4;
++	}
++#endif
++	std::fill_n(pixel, count, color);
++}
++
+ void model1::draw_hline(bitmap_rgb32 &bitmap, int x1, int x2, int y, int color)
+ {
+ 	if (t_sink) { t_sink->push_back({ t_sink_poly, y, x1, x2 }); return; }
+-	uint32_t *const base = &bitmap.pix(y);
+-	while(x1 <= x2)
+-	{
+-		base[x1] = color;
+-		x1++;
+-	}
++	fill_solid_row(bitmap, x1, x2, y, color);
+ }
+ 
+ void model1::draw_hline_moired(bitmap_rgb32 &bitmap, int x1, int x2, int y, int color) const
+@@ -273,6 +287,10 @@
+ 		nx2 = tp;
+ 	}
+ 
++	// The recording destination is fixed for the whole polygon. Resolving
++	// thread-local storage for every opaque span is costly on the Vita.
++	auto *const sink = t_sink;
++	const uint32_t poly = sink ? t_sink_poly : 0;
+ 	while(y1 < y2)
+ 	{
+ 		if(y1 >= view->y1)
+@@ -290,13 +308,16 @@
+ 					xx2 = view->x2;
+ 				}
+ 
+-				if(color & MOIRE)
++				if (sink) {
++					sink->push_back({poly, y1, xx1, xx2});
++				}
++				else if(color & MOIRE)
+ 				{
+ 					draw_hline_moired(bitmap, xx1, xx2, y1, color);
+ 				}
+ 				else
+ 				{
+-					draw_hline(bitmap, xx1, xx2, y1, color);
++					fill_solid_row(bitmap, xx1, xx2, y1, color);
+ 				}
+ 			}
+ 		}

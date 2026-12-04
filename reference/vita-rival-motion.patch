@@ -1,0 +1,121 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -190,6 +190,8 @@
+ 	uint64_t racing_matrix_copies() const;
+ 	bool project_racing_car(uint32_t car);
+ 	uint64_t racing_car_projections() const;
++	bool advance_racing_rival(uint32_t car, uint32_t heading, uint32_t speed, uint32_t &last_velocity);
++	uint64_t racing_rival_moves() const;
+ 	bool tgp_is_lle() const { return bool(m_lle); }
+ 	bool tgp_has_hle() const { return bool(m_tgp_hle_reset); }
+ 	uint64_t tgp_cycles_executed() const;
+--- a/src/machine/model1_tgp_lle.cpp
++++ b/src/machine/model1_tgp_lle.cpp
+@@ -16,7 +16,7 @@
+ {
+ 	#ifdef VR_NATIVE_RACING_GEOMETRY
+ 	bool native_enabled=false, firmware_command=false, firmware_ready=false;
+-	u64 native_commands=0, firmware_commands=0, matrix_copies=0, car_projections=0;
++	u64 native_commands=0, firmware_commands=0, matrix_copies=0, car_projections=0,rival_moves=0;
+ 	std::optional<VRRacingGeometry> geometry;
+ #endif
+ 	struct state
+@@ -25,7 +25,7 @@
+ #ifdef VR_NATIVE_RACING_GEOMETRY
+ 		std::optional<VRRacingGeometry> geometry;
+ 		bool firmware_command=false,firmware_ready=false;
+-		u64 native_commands=0,firmware_commands=0,matrix_copies=0,car_projections=0;
++		u64 native_commands=0,firmware_commands=0,matrix_copies=0,car_projections=0,rival_moves=0;
+ #endif
+ 		std::array<u32, 0x100> ram0{};
+ 		std::array<u32, 0x200> ram1{};
+@@ -75,6 +75,7 @@
+ 		saved.firmware_commands=firmware_commands;
+ 		saved.matrix_copies=matrix_copies;
+ 		saved.car_projections=car_projections;
++		saved.rival_moves=rival_moves;
+ #endif
+ 		std::copy(std::begin(ram0), std::end(ram0), saved.ram0.begin());
+ 		std::copy(std::begin(ram1), std::end(ram1), saved.ram1.begin());
+@@ -106,6 +107,7 @@
+ 		firmware_commands=saved.firmware_commands;
+ 		matrix_copies=saved.matrix_copies;
+ 		car_projections=saved.car_projections;
++		rival_moves=saved.rival_moves;
+ #endif
+ 		std::copy(saved.ram0.begin(), saved.ram0.end(), std::begin(ram0));
+ 		std::copy(saved.ram1.begin(), saved.ram1.end(), std::begin(ram1));
+@@ -127,7 +129,7 @@
+ #ifdef VR_NATIVE_RACING_GEOMETRY
+ 		if (geometry) geometry->reset();
+ 		firmware_command=firmware_ready=false;
+-		native_commands=firmware_commands=matrix_copies=car_projections=0;
++		native_commands=firmware_commands=matrix_copies=car_projections=rival_moves=0;
+ #endif
+ 		fifo_in.clear();
+ 		fifo_out.clear();
+@@ -543,6 +545,64 @@
+ #endif
+ }
+ 
++uint64_t model1::racing_rival_moves() const
++{
++#ifdef VR_NATIVE_RACING_GEOMETRY
++	return m_lle ? m_lle->rival_moves : 0;
++#else
++	return 0;
++#endif
++}
++
++// Move a rival forward by its current speed along the new heading. The four
++// geometry operations still round independently and retain their operand latches.
++bool model1::advance_racing_rival(uint32_t car, uint32_t heading, uint32_t speed, uint32_t &last_velocity)
++{
++#ifdef VR_NATIVE_RACING_GEOMETRY
++	static const bool watch = getenv("M1_WATCHW") != nullptr;
++	if (watch || !m_lle || !m_lle->native_enabled || m_lle->firmware_command ||
++		!m_lle->geometry->ready() || !m_lle->fifo_out.empty() || !m_lle->fifo_in.empty() ||
++		m_gameplay.copro_write || m_maincpu.pc() != 0xfece76 || car-0x400000u > m_ram_a.size()-0xcd ||
++		(m_gameplay.read_value && m_gameplay.read_pc_first <= 0xfecebf && m_gameplay.read_pc_last >= 0xfece76)) return false;
++	auto &t = *m_lle;
++	auto *record = m_ram_a.data() + (car-0x400000u);
++	const uint32_t angle = uint32_t(int32_t(int16_t(heading)));
++	const auto calculate = [&](unsigned command, uint32_t a, uint32_t b, unsigned read_pc) {
++		VRGeometryReply reply;
++		t.geometry->input(command << 23, reply);
++		t.geometry->input(a, reply);
++		t.geometry->input(b, reply);
++		const uint32_t value = reply.words[0];
++		return m_gameplay.copro_result ? m_gameplay.copro_result(read_pc, value) : value;
++	};
++	const auto move_axis = [&](unsigned command, unsigned position, unsigned velocity, unsigned pc) {
++		const uint32_t delta = calculate(command, angle, speed, pc);
++		std::memcpy(record+velocity, &delta, 4);
++		uint32_t old;
++		std::memcpy(&old, record+position, 4);
++		const uint32_t next = calculate(0, delta, old, pc+0x14);
++		std::memcpy(record+position, &next, 4);
++		m_v60_copro_fifo_w = old;
++		m_v60_copro_fifo_r = next;
++		return delta;
++	};
++	move_axis(0x1d, 0x1e, 0xc1, 0xfece84);
++	last_velocity = move_axis(0x1e, 0x26, 0xc9, 0xfeceab);
++	t.native_commands += 4;
++	t.diagnostics.input_written += 12;
++	t.diagnostics.input_read += 12;
++	t.diagnostics.output_written += 4;
++	t.diagnostics.output_read += 4;
++	t.diagnostics.input_peak = std::max(t.diagnostics.input_peak, size_t(1));
++	t.diagnostics.output_peak = std::max(t.diagnostics.output_peak, size_t(1));
++	++t.rival_moves;
++	return true;
++#else
++	(void)car; (void)heading; (void)speed; (void)last_velocity;
++	return false;
++#endif
++}
++
+ // V60 side, as MAME's model1_m.cpp with the TGP brought up to date first.
+ u16 model1::lle_v60_r(uint32_t a)
+ {

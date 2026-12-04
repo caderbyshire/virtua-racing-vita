@@ -1,0 +1,84 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -188,6 +188,7 @@
+ 	void set_original_cabinet(bool enabled);
+ 	bool original_cabinet() const { return m_original_cabinet; }
+ 	bool racing_geometry_counts(uint64_t &native, uint64_t &firmware) const;
++	bool append_racing_view(uint32_t &last);
+ 	unsigned append_racing_object(uint16_t &kind, uint32_t &limit);
+ 	bool copy_racing_matrix(uint32_t list_address);
+ 	uint64_t racing_matrix_copies() const;
+@@ -751,6 +752,7 @@
+ 	uint64_t m_picture_frame = 0;    // the frame the picture is drawn in (m_frame moves on once machine_free runs)
+ 	bool let_machine_go();
+ 	uint32_t commit_racing_binary(unsigned operation,uint32_t left,uint32_t right,uint32_t read_pc);
++	const uint8_t *racing_asset_bytes(uint32_t address,unsigned size) const;
+ 	void store_racing_list_words(uint32_t destination, const uint32_t *values, unsigned count);
+ 	float m_aspect = 4.0f / 3.0f;
+ 	void resize_frame();
+--- a/src/machine/model1_interp.cpp
++++ b/src/machine/model1_interp.cpp
+@@ -177,6 +177,45 @@
+ 	}
+ }
+ 
++// Read-only cabinet records can come from RAM or any mapped program ROM bank.
++const uint8_t *model1::racing_asset_bytes(uint32_t address,unsigned bytes) const
++{
++	if (address-0x400000u<=0x10000u-bytes) return m_ram_a.data()+(address-0x400000u);
++	if (address-0x500000u<=0x40000u-bytes) return m_ram_b.data()+(address-0x500000u);
++	uint32_t offset=address;
++	if (address-0x100000u<=0x100000u-bytes) offset=m_bank_base+(address-0x100000u);
++	else if (address>0x100000u-bytes && address-0x200000u>0x100000u-bytes &&
++	         address-0xf80000u>0x80000u-bytes) return nullptr;
++	if (size_t(offset)+bytes>m_regions.maincpu.size()) return nullptr;
++	return m_regions.maincpu.data()+offset;
++}
++
++// FF84CB copies the camera zoom, light direction and view offset into the display list.
++bool model1::append_racing_view(uint32_t &last)
++{
++	static const bool watch=getenv("M1_WATCHW")!=nullptr;
++	auto *reg=m_maincpu.reg_ptr();
++	const uint32_t src=reg[2], dest=reg[5], offset=dest&0xffff;
++	if (watch || m_maincpu.pc()!=0xff84cb || m_gameplay.draw_camera ||
++	    dest-0x600000u>=0x20000u || !offset || (offset&3) || offset>0x10000u-40 ||
++	    (m_gameplay.read_value && m_gameplay.read_pc_first<=0xff84fc && m_gameplay.read_pc_last>=0xff84cb) ||
++	    (m_gameplay.read32_value && src+4<=std::max(m_gameplay.read32_watch,m_gameplay.read32_watch_end) &&
++	     src+32>=m_gameplay.read32_watch) ||
++	    (m_gameplay.work_ram_written && (m_gameplay.work_ram_watch&~3u)==0x5017f0)) return false;
++	const auto *data=racing_asset_bytes(src,36);
++	if (!data) return false;
++	// A source can overlap the active-camera pointer. Publish that word before reading the record.
++	std::memcpy(m_ram_b.data()+0x17f0,&src,4);
++	uint32_t words[10];
++	words[0]=9;  std::memcpy(words+1,data+4,8);
++	words[3]=10; std::memcpy(words+4,data+16,12);
++	words[7]=12; std::memcpy(words+8,data+28,8);
++	store_racing_list_words(dest,words,10);
++	reg[2]+=36; reg[5]+=40;
++	last=words[9];
++	return true;
++}
++
+ // FF853C appends one original mesh record to either display list. The
+ // previous matrix marker already owns the object, so its data words have
+ // neither a matrix owner nor an attached camera or scenery marker.
+@@ -193,15 +232,8 @@
+ 		if (a-0x500000u<=0x40000u-bytes) return m_ram_b.data()+(a-0x500000u);
+ 		return nullptr;
+ 	};
+-	const uint8_t *data=ram(src,12);
+-	if (!data) {
+-		uint32_t offset;
+-		if (src-0x100000u<=0x100000u-12) offset=m_bank_base+(src-0x100000u);
+-		else if (src<=0x100000u-12 || src-0x200000u<=0x100000u-12 || src-0xf80000u<=0x80000u-12) offset=src;
+-		else return 0;
+-		if (size_t(offset)+12>m_regions.maincpu.size()) return 0;
+-		data=m_regions.maincpu.data()+offset;
+-	}
++	const uint8_t *data=racing_asset_bytes(src,12);
++	if (!data) return 0;
+ 	const auto read_watch=[&](uint32_t a,uint32_t last) {
+ 		return m_gameplay.read32_value && a<=std::max(m_gameplay.read32_watch,m_gameplay.read32_watch_end) &&
+ 			last>=m_gameplay.read32_watch;

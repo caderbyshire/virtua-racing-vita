@@ -1,0 +1,425 @@
+diff --git a/src/machine/model1.h b/src/machine/model1.h
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -1238,7 +1238,15 @@
+ 	int push_direct(int list_offset);
+ 	int draw_direct(bitmap_rgb32 &bitmap, const rectangle &cliprect, int list_offset);
+ 	int skip_direct(int list_offset) const;
+-	void    push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, float &old_z, uint32_t owner = 0, const game::model_bounds *bounds = nullptr, bool rear = false);
++	struct track_depth_face { std::array<uint32_t, 4> indices; uint32_t flags; };
++	struct track_mesh {
++		game::model_bounds bounds{};
++		std::vector<track_depth_face> writes;
++		bool valid = false;
++	};
++	std::unordered_map<uint32_t, track_mesh> m_track_meshes;
++	bool cull_track_mesh(uint32_t polygon, float &old_z);
++	void    push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, float &old_z, uint32_t owner = 0, const game::model_bounds *bounds = nullptr, bool rear = false, bool static_track = false);
+ 	void free_cam_point(point_t *point, bool rear) const;
+ 	void update_rear_view_origin();
+ 	void    draw_objects(bitmap_rgb32 &bitmap, const rectangle &cliprect);
+diff --git a/src/machine/model1_video.cpp b/src/machine/model1_video.cpp
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -1404,13 +1404,79 @@
+ 	p->z = m[6] * x + m[7] * y + m[8] * z + m[11];
+ }
+ 
++// Static track meshes come from immutable polygon ROM. A mesh wholly outside the
++// viewport can still set the sort depth inherited by the next mesh in the list.
++bool model1::cull_track_mesh(uint32_t polygon, float &old_z)
++{
++	const auto &view = *m_view;
++	if (view.vxx || view.vyy || view.vzz || view.ayys || view.ayyc != 1) return false;
++	const size_t words = m_regions.polygons.size() / 4;
++	const auto *data = reinterpret_cast<const float *>(m_poly_rom);
++	auto [it, fresh] = m_track_meshes.try_emplace(polygon);
++	auto &mesh = it->second;
++	if (fresh && polygon < words && words - polygon >= 6) {
++		std::array<float, 3> low, high;
++		std::copy_n(data + polygon, 3, low.begin());
++		high = low;
++		auto include = [&](uint32_t index) {
++			for (int axis = 0; axis < 3; ++axis) {
++				low[axis] = std::min(low[axis], data[index + axis]);
++				high[axis] = std::max(high[axis], data[index + axis]);
++			}
++		};
++		uint32_t previous0 = polygon, previous1 = polygon + 3;
++		include(previous1);
++		for (size_t at = size_t(polygon) + 6; at < words; at += 10) {
++			const auto flags = std::bit_cast<uint32_t>(data[at]);
++			const auto type = flags & 3u;
++			if (!type) {
++				mesh.valid = true;
++				break;
++			}
++			if (words - at < 10) break;
++			const uint32_t p0 = uint32_t(at + 4), p1 = type == 2 ? p0 : uint32_t(at + 7);
++			include(p0);
++			include(p1);
++			const unsigned link = (flags >> 8) & 3, depth = (flags >> 10) & 3;
++			if (link && (depth == 1 || depth == 2)) {
++				// Earlier writes cannot survive a double-sided depth-writing face.
++				if (flags & 0x4000) mesh.writes.clear();
++				mesh.writes.push_back({{previous1, previous0, p0, p1}, flags});
++			}
++			switch (link) {
++			case 0: case 2: previous0 = p0; previous1 = p1; break;
++			case 1: previous1 = p0; break;
++			case 3: previous0 = p1; break;
++			}
++		}
++		for (int axis = 0; axis < 3; ++axis) {
++			mesh.bounds.center[axis] = (low[axis] + high[axis]) * 0.5f;
++			mesh.bounds.extent[axis] = (high[axis] - low[axis]) * 0.5f;
++		}
++	}
++	if (!mesh.valid || !view.outside(mesh.bounds)) return false;
++	for (auto face = mesh.writes.rbegin(); face != mesh.writes.rend(); ++face) {
++		point_t p[4]{};
++		for (int i = 0; i < 4; ++i) {
++			const float *v = data + face->indices[i];
++			p[i].x = v[0]; p[i].y = v[1]; p[i].z = v[2];
++			view.transform_point(&p[i]);
++		}
++		if (!(face->flags & 0x4000) && view_determinant(&p[0], &p[1], &p[2]) > 0) continue;
++		old_z = ((face->flags >> 10) & 3) == 1 ? min4f(p[0].z,p[1].z,p[2].z,p[3].z)
++		                                         : max4f(p[0].z,p[1].z,p[2].z,p[3].z);
++		break;
++	}
++	return true;
++}
++
+ // old_z is the flat-z "reuse" register (poly zmode 0 = keep previous poly's
+ // sort z). It persists ACROSS objects within a display-list walk: NetMerc's
+ // garage door wings (all-zmode-0 dynamic objects) must inherit the ~325k z of
+ // the preceding object so the z~40k wall occludes them (real-hardware
+ // capture); resetting per object made them sort at z=0 (nearest) and paint
+ // through the wall.
+-void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, float &old_z, uint32_t owner, const game::model_bounds *bounds, bool rear)
++void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, float &old_z, uint32_t owner, const game::model_bounds *bounds, bool rear, bool static_track)
+ {
+ #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
+ 	auto *counts = m_probing ? nullptr : benchmark_geometry;
+@@ -1453,6 +1519,8 @@
+ 	game::object_effects effect;
+ 	if (m_gameplay.object && !m_probing) effect = m_gameplay.object(owner, tex_adr, poly_adr, size, poly_data);
+ 	if (effect.hidden) return;
++	if (static_track && !size && !(object_polygon & 0x800000) && !rear && !m_free_cam && !m_probing &&
++		!effect.point && cull_track_mesh(poly_adr, old_z)) return;
+ 	const bool clipped_object = bounds && !rear && !effect.point && m_view->outside(*bounds);
+ 	std::vector<uint32_t> *colours = nullptr;
+ 	// Periodic copies share their rotation and lighting; translation and distance fade do not affect this colour.
+@@ -2750,7 +2818,8 @@
+ 							quad_t *first = m_quadpt;
+ 							m_object_fade = object.fade;
+ 							push_object(object.texture, object.polygon, object.size, extra_z, object.owner ? object.owner : owner,
+-								object.bounds ? &*object.bounds : nullptr, rear_view() && !hud_view && !hud_viewport);
++								object.bounds ? &*object.bounds : nullptr, rear_view() && !hud_view && !hud_viewport,
++								title().name == "vr" && !object.transform && !object.owner);
+ 							m_object_fade = 1;
+ 							for (quad_t *q = first; q < m_quadpt; q++) q->obj = object.polygon;
+ 							m_view->set_translation_matrix(mat);
+diff --git a/src/games/vr/gameplay.cpp b/src/games/vr/gameplay.cpp
+--- a/src/games/vr/gameplay.cpp
++++ b/src/games/vr/gameplay.cpp
+@@ -13,6 +13,17 @@
+ 
+ namespace game::vr {
+ 
++// All cell records, texture indices and submission costs are in immutable course ROM.
++struct track_scenery {
++	struct model { uint32_t texture, polygon; };
++	struct cell { std::vector<model> models; uint32_t cost = 0; };
++	std::array<cell,256> cells;
++	std::vector<int> occupied;
++	uint32_t table;
++	int previous_center = -1;
++	size_t models = 0;
++};
++
+ namespace {
+ constexpr uint32_t TRACK_SELECT_CAMERA = 0x00502150;
+ constexpr uint32_t SCENERY_COUNT = 0x1cc0;
+@@ -84,7 +95,7 @@
+ 
+ bool supplement_cell(const gameplay_state &state, int cell)
+ {
+-	return state.extended_draw_distance || (state.nearby_scenery[cell / 32] & (1u << (cell % 32)));
++	return (state.extended_draw_distance && !state.nearby_only) || (state.nearby_scenery[cell / 32] & (1u << (cell % 32)));
+ }
+ 
+ std::vector<render_object> scenery_objects(model1 &machine, gameplay_state &state)
+@@ -103,25 +114,35 @@
+ 		}
+ 		return bus.read32(address);
+ 	};
+-	read_rom(table, 256 * 4);
+-	auto visit_cell = [&](int cell, auto visit) {
+-		uint32_t record = read_rom(table + uint32_t(cell) * 4, 4);
+-		if (!record || record == 0xffffffff) return;
+-		for (int guard = 0; ; guard++, record += 12) {
+-			if (guard == 4096) {
+-				fprintf(stderr, "VR draw distance: unterminated scenery cell %d\n", cell);
+-				std::abort();
+-			}
+-			const uint32_t polygon = read_rom(record, 4);
+-			if (!polygon) break;
+-			read_rom(record, 12);
+-			if (polygon >= machine.polygon_rom().size() / 4) {
+-				fprintf(stderr, "VR draw distance: invalid scenery polygon %08x in cell %d\n", polygon, cell);
+-				std::abort();
+-			}
+-			visit(record, polygon);
+-		}
+-	};
++	if (!state.track || state.track->table != table) {
++		read_rom(table, 256 * 4);
++		auto track = std::make_shared<track_scenery>();
++		track->table = table;
++		for (int index = 0; index < 256; ++index) {
++			uint32_t record = read_rom(table + uint32_t(index) * 4, 4);
++			if (!record || record == 0xffffffff) continue;
++			auto &cell = track->cells[index];
++			for (unsigned guard = 0; ; ++guard, record += 12) {
++				if (guard == 4096) {
++					fprintf(stderr,"VR draw distance: unterminated scenery cell %d\n",index);
++					std::abort();
++				}
++				const auto polygon = read_rom(record,4);
++				if (!polygon) break;
++				read_rom(record,12);
++				if (polygon >= machine.polygon_rom().size()/4) {
++					fprintf(stderr,"VR draw distance: invalid scenery polygon %08x in cell %d\n",polygon,index);
++					std::abort();
++				}
++				cell.models.push_back({bus.read32(record+4),polygon});
++				cell.cost += bus.read32(record+8);
++			}
++			if (!cell.models.empty()) track->occupied.push_back(index);
++			track->models += cell.models.size();
++		}
++		state.track = std::move(track);
++	}
++	auto &track = *state.track;
+ 	// FF84A2 tests the cumulative budget before each cell, not each object. Full distance
+ 	// always admits the first cell to supply this matrix, even if cars exhausted the budget.
+ 	std::array<bool, 256> submitted{};
+@@ -133,24 +154,26 @@
+ 		const int cell = ram[SCENERY_COUNT + 1 + i];
+ 		if (i && !unlimited && int32_t(consumed) > int32_t(budget)) continue;
+ 		submitted[cell] = true;
+-		visit_cell(cell, [&](uint32_t record, uint32_t) { consumed += bus.read32(record + 8); });
+-	}
+-	std::array<std::pair<int, uint8_t>, 256> cells;
++		consumed += track.cells[cell].cost;
++	}
+ 	const int center = int(machine.cpu().reg(22));
+ 	if (center < 0 || center > 255) {
+ 		fprintf(stderr, "VR draw distance: invalid anchor cell %d\n", center);
+ 		std::abort();
+ 	}
+-	for (int cell = 0; cell < 256; cell++) {
+-		const int dx = (cell & 15) - (center & 15), dy = (cell >> 4) - (center >> 4);
+-		cells[cell] = { dx * dx + dy * dy, uint8_t(cell) };
+-	}
+-	std::sort(cells.begin(), cells.end());
+-	for (const auto &[distance, cell] : cells) {
++	if (center != track.previous_center) {
++		auto order = [center](int i) {
++			const int dx = (i & 15) - (center & 15), dy = (i >> 4) - (center >> 4);
++			return std::pair(dx*dx + dy*dy,i);
++		};
++		std::sort(track.occupied.begin(),track.occupied.end(),[&](int a,int b){return order(a)<order(b);});
++		track.previous_center=center;
++	}
++	if (state.extended_draw_distance && !state.nearby_only) objects.reserve(track.models);
++	for (int cell : track.occupied) {
+ 		if (submitted[cell] || !supplement_cell(state, cell)) continue;
+-		visit_cell(cell, [&](uint32_t record, uint32_t polygon) {
+-			objects.push_back({ bus.read32(record + 4), polygon, 0 });
+-		});
++		for (const auto &model : track.cells[cell].models)
++			objects.push_back({model.texture,model.polygon,0});
+ 	}
+ 	// FEFB8F's distant car: the complete one-piece model, outside the arcade's cell mask.
+ 	// Do not admit it through the CPU's drawing loop: that changes the race's timing.
+@@ -346,11 +369,11 @@
+ 		if ((state->extended_draw_distance || machine.rear_view()) && address >= 0x501aa0 && address <= 0x501abc &&
+ 			(pc == 0xffd77a || pc == 0xffd928 || pc == 0xffdaba || pc == 0xffc1b2 ||
+ 			 pc == 0xffbf7b))
+-			return value | (state->extended_draw_distance ? 0xffffffffu : state->nearby_scenery[(address - 0x501aa0) / 4]);
++			return value | (state->extended_draw_distance && !state->nearby_only ? 0xffffffffu : state->nearby_scenery[(address - 0x501aa0) / 4]);
+ 		if ((state->extended_draw_distance || machine.rear_view()) && address >= 0x501ac0 && address <= 0x501adc &&
+ 			(pc == 0xffb0eb || pc == 0xffb769 || pc == 0xffaac4 || pc == 0xffb679 ||
+ 			 pc == 0xffdc4d || pc == 0xffd0e2))
+-			return value | (state->extended_draw_distance ? 0xffffffffu : state->nearby_scenery[(address - 0x501ac0) / 4]);
++			return value | (state->extended_draw_distance && !state->nearby_only ? 0xffffffffu : state->nearby_scenery[(address - 0x501ac0) / 4]);
+ 		// FE48DC selects the panorama's full-turn column from the camera heading.
+ 		if (machine.rear_view() && pc == 0xfe48dc && address == 0x501a2c)
+ 			return value ^ 0x8000;
+@@ -492,10 +515,11 @@
+ 	return callbacks;
+ }
+ 
+-void set_extended_draw_distance(model1 &machine, bool extended)
++void set_extended_draw_distance(model1 &machine, bool extended, bool nearby_only)
+ {
+ 	auto state = std::static_pointer_cast<gameplay_state>(machine.game_state());
+ 	state->extended_draw_distance = extended;
++	state->nearby_only = extended && nearby_only;
+ 	state->scenery_pending = false;
+ }
+ 
+diff --git a/src/games/vr/gameplay.h b/src/games/vr/gameplay.h
+--- a/src/games/vr/gameplay.h
++++ b/src/games/vr/gameplay.h
+@@ -4,11 +4,14 @@
+ 
+ namespace game::vr {
+ 
++struct track_scenery;
+ struct gameplay_state : game::gameplay_state
+ {
+ 	bool extended_draw_distance = true;
++	bool nearby_only = false;
+ 	bool lod = false;
+ 	bool scenery_pending = false;
++	std::shared_ptr<track_scenery> track;
+ 	bool attract_rank_pending = false;
+ 	bool standalone_car_color = false;
+ 	std::array<bool, 256> scenery_selected{};
+@@ -22,7 +25,7 @@
+ };
+ 
+ gameplay_callbacks create_gameplay(model1 &machine);
+-void set_extended_draw_distance(model1 &machine, bool extended);
++void set_extended_draw_distance(model1 &machine, bool extended, bool nearby_only = false);
+ void set_lod(model1 &machine, bool enabled);
+ float lod_distance(bool enabled, uint32_t caller, float distance);
+ int language_value(model1 &machine);   // 0 Japanese, 1 English, -1 before EEPROM initialization
+diff --git a/src/games/vr/host.cpp b/src/games/vr/host.cpp
+--- a/src/games/vr/host.cpp
++++ b/src/games/vr/host.cpp
+@@ -121,23 +121,26 @@
+ 		}
+ 		const auto it = settings.find("draw_distance");
+ 		if (it != settings.end()) {
+-			if (it->second == "arcade" || it->second == "extended") extended = it->second == "extended";
+-			else fprintf(stderr, "VR: invalid draw_distance '%s'; expected arcade or extended\n", it->second.c_str());
++			if (it->second == "arcade" || it->second == "nearby" || it->second == "extended") {
++				extended = it->second != "arcade";
++				nearby = it->second == "nearby";
++			}
++			else fprintf(stderr, "VR: invalid draw_distance '%s'; expected arcade, nearby or extended\n", it->second.c_str());
+ 		}
+ 		if (ctx) {
+-			set_extended_draw_distance(ctx->machine, extended);
++			set_extended_draw_distance(ctx->machine, extended, nearby);
+ 			set_lod(ctx->machine, lod);
+ 		}
+ 	}
+ 
+ 	settings_map shared_display_settings() const override
+ 	{
+-		return {{"draw_distance", extended ? "extended" : "arcade"}, {"lod", lod ? "on" : "off"}};
++		return {{"draw_distance", extended ? (nearby ? "nearby" : "extended") : "arcade"}, {"lod", lod ? "on" : "off"}};
+ 	}
+ 
+ 	void save_settings(FILE *f) const override
+ 	{
+-		fprintf(f, "draw_distance = %s\n", extended ? "extended" : "arcade");
++		fprintf(f, "draw_distance = %s\n", extended ? (nearby ? "nearby" : "extended") : "arcade");
+ 		fprintf(f, "lod = %s\n", lod ? "on" : "off");
+ 		if (arcade_coin >= 0) fprintf(f, "arcade_coins = %d\n", arcade_coin);
+ 	}
+@@ -152,17 +155,18 @@
+ 			fprintf(stderr, "VR: standalone car-color support could not be initialized\n");
+ 			std::abort();
+ 		}
+-		set_extended_draw_distance(context.machine, extended);
++		set_extended_draw_distance(context.machine, extended, nearby);
+ 		set_lod(context.machine, lod);
+ 	}
+ 
+ 	std::vector<menu_item> display_quality_menu_items() override
+ 	{
+-		return { { "Draw distance", "Full shows distant scenery and cars in player and Live Monitor views. Arcade keeps the original visibility limits. Full can substantially lower performance. Applies to the next display list.",
+-			[this] { return extended ? "Full" : "Arcade"; },
++		return { { "Draw distance", "Arcade uses original visibility. Nearby adds scenery and cars around your part of the track. Full includes the entire course and can lower frame rate.",
++			[this] { return extended ? (nearby ? "Nearby" : "Full") : "Arcade"; },
+ 			[this](int d) {
+-				extended = (int(extended) + d + 2) % 2;
+-				set_extended_draw_distance(ctx->machine, extended);
++				const int next = ((extended ? (nearby ? 1 : 2) : 0) + d + 3) % 3;
++				extended = next != 0; nearby = next == 1;
++				set_extended_draw_distance(ctx->machine, extended, nearby);
+ 				ctx->settings_changed();
+ 			} },
+ 			{ "LOD", "Off keeps the highest-detail models within the arcade's visibility range. On uses the arcade's simpler distant models. Full draw distance adds cars beyond that range using their distant models. Scenery keeps its full detail in either mode. Off can lower performance.",
+@@ -344,10 +348,12 @@
+ 		auto state = std::dynamic_pointer_cast<gameplay_state>(ctx->machine.game_state());
+ 		if (!state || !ctx->machine.load_simulation_state(*race_snapshot)) return false;
+ 		const bool current_extended = state->extended_draw_distance;
++		const bool current_nearby = state->nearby_only;
+ 		const bool current_lod = state->lod;
+ 		const bool current_standalone_color = state->standalone_car_color;
+ 		*state = *race_gameplay;
+ 		state->extended_draw_distance = current_extended;
++		state->nearby_only = current_nearby;
+ 		state->lod = current_lod;
+ 		state->standalone_car_color = current_standalone_color;
+ 		menu_wheel = {};
+@@ -438,6 +444,7 @@
+ 	bool default_blue_pending = false;
+ 	camera_cycle cameras;
+ 	int arcade_coin = -1;
++	bool nearby = false;
+ 	std::optional<int> language_before;
+ 	int language_choice = -1;
+ 	std::optional<std::array<int, 4>> machine_before;
+diff --git a/src/host/main.cpp b/src/host/main.cpp
+--- a/src/host/main.cpp
++++ b/src/host/main.cpp
+@@ -1075,6 +1075,18 @@
+ #ifdef M1_NATIVE
+ struct local_display
+ {
++	// A window can move to a different output or the system can switch modes.
++	int picture_rate(int requested, Uint64 now)
++	{
++		if (now >= next_mode_check) {
++			next_mode_check = now + 1000000000ull;
++			const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
++			refresh = mode ? int(std::lround(mode->refresh_rate)) : 0;
++		}
++		return refresh > 0 ? std::min(requested,refresh) : requested;
++	}
++	Uint64 next_mode_check = 0;
++	int refresh = 0;
+ 	~local_display()
+ 	{
+ 		crt_paint.release();
+@@ -4125,7 +4137,7 @@
+ 			}
+ 			const bool shape_changed = std::fabs(c.machine.aspect() - aspect) > 0.001f;
+ 			if (picture_now < next_picture[p] && (c.texture || c.composed) && !shape_changed && !shot_due && !screenshot_pending) continue;
+-			next_picture[p] = next_cabinet_picture(next_picture[p], picture_now, c.config.fps);
++			next_picture[p] = next_cabinet_picture(next_picture[p], picture_now, hidden ? c.config.fps : c.display->picture_rate(c.config.fps,picture_now));
+ 			if (lan_booting) {
+ 				updated[p] = true;
+ 				continue;
+diff --git a/src/games/vr/romset.cpp b/src/games/vr/romset.cpp
+--- a/src/games/vr/romset.cpp
++++ b/src/games/vr/romset.cpp
+@@ -56,6 +56,9 @@
+ 	0x6d69e695,   // epr-14878a.4, the main program
+ };
+ 
++#ifndef __vita__
++// The handheld launcher supplies assembled regions directly.
+ static const romset::registration REGISTERED{ ROMSET };
++#endif
+ 
+ } // namespace game::vr

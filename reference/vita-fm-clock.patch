@@ -1,0 +1,73 @@
+--- a/third_party/ymfm/ymfm_fm.h
++++ b/third_party/ymfm/ymfm_fm.h
+@@ -205,6 +205,18 @@
+ 	// return a reference to our registers
+ 	RegisterType &regs() const { return m_regs; }
+ 
++#if defined(__vita__) || defined(VR_TEST_FM_CLOCK)
++	// A fully released OPN operator can still have a moving oscillator.
++	uint32_t released_phase_step() const
++	{
++		if (RegisterType::EG_HAS_REVERB || m_env_state != EG_RELEASE || m_env_attenuation != 0x3ff ||
++			m_ssg_inverted || m_regs.op_ssg_eg_enable(m_opoffs))
++			return opdata_cache::PHASE_STEP_DYNAMIC;
++		return m_cache.phase_step;
++	}
++	void clock_fixed_phase() { m_phase += m_cache.phase_step; }
++#endif
++
+ 	// simple getters for debugging
+ 	envelope_state debug_eg_state() const { return m_env_state; }
+ 	uint16_t debug_eg_attenuation() const { return m_env_attenuation; }
+@@ -329,6 +341,10 @@
+ 	// internal state
+ 	uint32_t m_choffs;                     // channel offset in registers
+ 	int16_t m_feedback[2];                 // feedback memory for operator 1
++#if defined(__vita__) || defined(VR_TEST_FM_CLOCK)
++	enum class quiet_clock : uint8_t { normal, stationary, fixed_phase };
++	quiet_clock m_quiet_clock = quiet_clock::normal;
++#endif
+ 	mutable int16_t m_feedback_in;         // next input value for op 1 feedback (set in output)
+ 	std::array<fm_operator<RegisterType> *, 4> m_op; // up to 4 operators
+ 	RegisterType &m_regs;                  // direct reference to registers
+--- a/third_party/ymfm/ymfm_fm.ipp
++++ b/third_party/ymfm/ymfm_fm.ipp
+@@ -865,6 +865,23 @@
+ 			if (m_op[opnum]->prepare())
+ 				active_mask |= 1 << opnum;
+ 
++#if defined(__vita__) || defined(VR_TEST_FM_CLOCK)
++	// Register writes, key changes and restored state trigger this preparation.
++	// Until then a fully released channel only advances its fixed oscillator phases.
++	m_quiet_clock = quiet_clock::normal;
++	if (!active_mask) {
++		m_quiet_clock = quiet_clock::stationary;
++		for (const auto *op : m_op) {
++			if (!op) continue;
++			const uint32_t step = op->released_phase_step();
++			if (step == opdata_cache::PHASE_STEP_DYNAMIC) {
++				m_quiet_clock = quiet_clock::normal;
++				break;
++			}
++			if (step) m_quiet_clock = quiet_clock::fixed_phase;
++		}
++	}
++#endif
+ 	return (active_mask != 0);
+ }
+ 
+@@ -880,6 +897,14 @@
+ 	m_feedback[0] = m_feedback[1];
+ 	m_feedback[1] = m_feedback_in;
+ 
++#if defined(__vita__) || defined(VR_TEST_FM_CLOCK)
++	if (m_quiet_clock != quiet_clock::normal) {
++		if (m_quiet_clock == quiet_clock::fixed_phase)
++			for (auto *op : m_op)
++				if (op) op->clock_fixed_phase();
++		return;
++	}
++#endif
+ 	for (uint32_t opnum = 0; opnum < m_op.size(); opnum++)
+ 		if (m_op[opnum] != nullptr)
+ 			m_op[opnum]->clock(env_counter, lfo_raw_pm);

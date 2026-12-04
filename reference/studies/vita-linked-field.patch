@@ -1,0 +1,406 @@
+--- a/native/arcade/CMakeLists.txt
++++ b/native/arcade/CMakeLists.txt
+@@ -148,8 +148,14 @@
+     set(ARCADE_VERSION "00.96")
+     set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS VR_ENHANCED_RUN_ID="latency")
+ endif()
++if(VR_PLAYABLE_ONLY)
++    set(ARCADE_VERSION "00.97")
++endif()
+ set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS ARCADE_VERSION="${ARCADE_VERSION}")
+ set(ART "${CMAKE_CURRENT_SOURCE_DIR}/art")
++if(VR_PLAYABLE_ONLY AND DEFINED ENV{VR_RELEASE_ART})
++    set(ART "$ENV{VR_RELEASE_ART}")
++endif()
+ add_custom_command(OUTPUT "${MENU_ASSETS}/bg.png" "${MENU_ASSETS}/startup.png"
+     COMMAND ${CMAKE_COMMAND} -E make_directory "${MENU_ASSETS}"
+     COMMAND sh "${BAKE}/release-magick.sh" "${ART}/pic0.png" -resize 840x500^ -gravity center -extent 840x500 -strip "PNG8:${MENU_ASSETS}/bg.png"
+@@ -243,8 +249,12 @@
+         APPEND PROPERTY COMPILE_DEFINITIONS VR_ENHANCED_GXM)
+     target_link_libraries(vr-arcade PRIVATE SceAppMgr_stub)
+ endif()
++set(VR_TITLE_ART "${ART}/pic0.png")
++if(VR_PLAYABLE_ONLY AND DEFINED ENV{VR_RELEASE_ART})
++    set(VR_TITLE_ART "${ART}/title.png")
++endif()
+ set(VR_VPK_CONTENT
+-    FILE "${ART}/icon0.png" sce_sys/icon0.png "${ART}/pic0.png" sce_sys/pic0.png
++    FILE "${ART}/icon0.png" sce_sys/icon0.png "${VR_TITLE_ART}" sce_sys/pic0.png
+          "${ART}/template.xml" sce_sys/livearea/contents/template.xml
+          "${MENU_ASSETS}/bg.png" sce_sys/livearea/contents/bg.png "${MENU_ASSETS}/startup.png" sce_sys/livearea/contents/startup.png
+     ${VR_INPUT_REPLAY} ${GXM_LICENSE} FILE "${AUDIO_ASSETS}/pcm1.vra" audio/pcm1.vra "${AUDIO_ASSETS}/pcm2.vra" audio/pcm2.vra
+@@ -263,7 +273,16 @@
+     vr_package(vr-stock.vpk VRLT00004 "VR Stock Timing" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" stock-timing.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
+     set_property(SOURCE ${ROOT}/src/machine/model1.cpp APPEND PROPERTY COMPILE_DEFINITIONS VR_REMOTE_MOTION)
+     set_property(SOURCE ${VITA_VIDEO} APPEND PROPERTY COMPILE_DEFINITIONS VR_SCREEN_MOTION)
++    vr_package(vr-field-buffer.vpk VRMT00013 "VR Linked Field" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" field-playout.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" source-playout.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" motion-trial.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
++    if(VR_PLAYABLE_ONLY)
++        vr_package(vr-linked-racing.vpk VRRC00001 "Virtua Racing Linked" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" field-playout.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" source-playout.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" motion-trial.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
++    endif()
++    vr_package(vr-four-lap.vpk VRMT00014 "VR Four Car Test" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" auto-four-lap.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" field-playout.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" source-playout.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" motion-trial.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
++    vr_package(vr-eight-lap.vpk VRMT00016 "VR Eight Car Test" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" auto-eight-lap.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" field-playout.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" source-playout.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" motion-trial.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
++    vr_package(vr-host-limits.vpk VRMT00015 "VR Host Limits" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" host-capacity.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" field-playout.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" source-playout.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" motion-trial.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
+     vr_package(vr-motion-buffer.vpk VRMT00008 "VR Remote Pose Buffer" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" source-playout.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" motion-trial.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
++    vr_package(vr-horizon-buffer.vpk VRMT00010 "VR Camera Trace Buffered" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" source-playout.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" motion-trial.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
++    vr_package(vr-horizon-control.vpk VRMT00011 "VR Camera Trace Control" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" motion-trial.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
+     vr_package(vr-motion-auto.vpk VRMT00009 "VR Pose Buffer Auto Lap" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" auto-motion-lap.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" source-playout.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" motion-trial.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
+     vr_package(vr-motion-screen.vpk VRMT00007 "VR Screen Motion Trace" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" motion-trial.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
+     vr_package(vr-motion.vpk VRMT00001 "VR Remote Motion" FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
+--- /dev/null
++++ b/native/arcade/host_capacity_test.h
+@@ -0,0 +1,30 @@
++#pragma once
++#include <cstdio>
++#include <string>
++
++// Only the host-capacity test bubble enters this sequence. A marker is committed
++// after each complete flying lap so re-opening the bubble resumes after that lap.
++struct HostCapacityTest {
++    static std::string path(unsigned racers,const char *name) {
++        return "ux0:data/virtua-racing/host-"+std::to_string(racers)+"-"+name;
++    }
++    static unsigned next() {
++        for (unsigned racers : {5u,3u,6u,7u,8u,2u}) {
++            FILE *done=fopen(path(racers,"complete.txt").c_str(),"rb");
++            if (!done) return racers;
++            fclose(done);
++        }
++        return 0;
++    }
++    static bool finish(unsigned racers,int first,int last) {
++        for (const char *name : {"linked-pack.csv","linked-driving-windows.csv","latency-ticks.csv"}) {
++            const auto source=std::string("ux0:data/virtua-racing/")+name;
++            if (rename(source.c_str(),path(racers,name).c_str())!=0) return false;
++        }
++        const auto final=path(racers,"complete.txt"), tmp=final+".tmp";
++        FILE *out=fopen(tmp.c_str(),"w");
++        if (!out) return false;
++        bool saved=fprintf(out,"%u %d %d\n",racers,first,last)>0;
++        return fclose(out)==0 && saved && rename(tmp.c_str(),final.c_str())==0;
++    }
++};
+--- a/native/arcade/main.cpp
++++ b/native/arcade/main.cpp
+@@ -14,6 +14,8 @@
+ #include "latency_trace.h"
+ #include "remote_motion.h"
+ #include "remote_projection.h"
++#include "remote_field.h"
++#include "host_capacity_test.h"
+ #if defined(VR_LINK_SOUND_AB) || defined(VR_LINK_SOUND_ORACLE)
+ #include "vita_link_sound.h"
+ #endif
+@@ -398,9 +400,18 @@
+         }
+     }
+ #ifdef VR_ENHANCED_GXM
+-    if (!want_link && !test && !demo_test && !compare && VitaEnhancedTrace::exists("app0:auto-motion-lap.txt")) {
++    const bool capacity_test=!want_link && !test && !demo_test && !compare && VitaEnhancedTrace::exists("app0:host-capacity.txt");
++    if (capacity_test) {
++        test_host=HostCapacityTest::next();
++        if (!test_host) return 0;
++        want_link=link_test=link_pack=true;
++    }
++    if (!want_link && !test && !demo_test && !compare && (VitaEnhancedTrace::exists("app0:auto-motion-lap.txt") ||
++        VitaEnhancedTrace::exists("app0:auto-four-lap.txt") || VitaEnhancedTrace::exists("app0:auto-eight-lap.txt"))) {
+         want_link=link_test=link_pack=true;
+         test_host=2;
++        if (VitaEnhancedTrace::exists("app0:auto-four-lap.txt")) test_host=4;
++        if (VitaEnhancedTrace::exists("app0:auto-eight-lap.txt")) test_host=8;
+     }
+ #endif
+     if (FILE *preset=fopen("app0:baseline.txt","r")) {
+@@ -834,8 +845,11 @@
+     latency.stock=VitaEnhancedTrace::exists("app0:stock-timing.txt");
+     remote_draw.trial=VitaEnhancedTrace::exists("app0:motion-trial.txt");
+     remote_playout.enabled=VitaEnhancedTrace::exists("app0:source-playout.txt");
+-    if (remote_playout.enabled) link.cabinet.remote_received=[](uint32_t frame,const m1comm::memory &memory) {
+-        remote_playout.receive(frame,RemotePose::from_record(memory.data()+m1comm::block_start));
++    remote_field.enabled=VitaEnhancedTrace::exists("app0:field-playout.txt");
++    if (remote_playout.enabled) link.cabinet.remote_received=[](unsigned seat,uint32_t frame,const m1comm::memory &memory) {
++        const auto *record=memory.data()+m1comm::block_start;
++        if (remote_playout.active) remote_playout.receive(frame,RemotePose::from_record(record));
++        remote_field.receive(seat,frame,record);
+     };
+     link.cabinet.study_transport=!latency.stock;
+     if (!latency.stock) link.before_tick=sample_live;
+@@ -965,6 +979,10 @@
+                 graphics.enhanced_gxm && graphics.fps==60 && machine->work_ram()[0x1138]==0x14 &&
+                 machine->read8(0x40d826)==2 && machine->read32(0x501320)==0x400d00);
+             remote_playout.arm(remote_playout.enabled && remote_draw.active);
++            const bool field=remote_field.enabled && link.cabinet.active() && link.cabinet.racers()>=2 &&
++                machine->work_ram()[0x1138]==0x14 && machine->read8(0x40d826)>2 &&
++                machine->read32(0x501320)==0x400d00;
++            remote_field.arm(field ? link.cabinet.peer_mask() : 0);
+             ++f;
+             latency.start(f,!bench_pass && !compare && machine->work_ram()[0x1138]==0x14,link.cabinet.active(),menu_ns);
+             if (now>next_frame+3*frame_ns) next_frame=now;
+@@ -1059,6 +1077,11 @@
+                 }
+                 ++linked_frames;
+                 if(link_test && phase==0x14) ++race_ticks;
++                if(link_test && remote_field.active() && race_ticks%600==0) {
++                    for(int i=0;i<8;++i) if (link.cabinet.peer_mask() & (1u<<i))
++                        sceClibPrintf("VR field: tick %d source %d chosen %u attempts %u held %u\n",
++                            race_ticks,i+1,remote_field.chosen[i],remote_field.attempted[i],remote_field.held[i]);
++                }
+                 if(link_test && (linked_frames%180==0 || (race_ticks>0 && race_ticks%30==0))) {
+                     sceClibPrintf("VR link: tick %d phase %x participants %u course %u speeds %u %u z %08x %08x\n",
+                         race_ticks,phase,machine->read8(0x40d826),machine->read8(0x501934),
+@@ -1657,6 +1680,13 @@
+ #endif
+             if (composed && present_enabled && enhanced && remote_projection.active) {
+                 const auto latch=vr_screen_last_latch();
++                for (const auto &op : native_parts.ops) {
++                    if ((op.tex==model1::TEX_L4M || op.tex==model1::TEX_L6M) &&
++                        op.dx<=248 && 248<op.dx+op.dw && op.dy<=64 && 64<op.dy+op.dh &&
++                        op.sh==op.dh && native_parts.img[op.tex].h==512) {
++                        remote_projection.sky_draw=(int(op.sy-op.dy)+1024)%512;
++                    }
++                }
+                 remote_projection.submit(reports,f,latch.serial,latch.refresh,last_picture);
+             }
+             remote_projection.active=false;
+@@ -1852,6 +1882,12 @@
+     machine.reset();
+     SDL_Quit();
+ #ifdef VR_ENHANCED_GXM
++    if (capacity_test && result_code==0 && pack_last_crossing>pack_first_crossing &&
++        link.cabinet.racers()==int(test_host)) {
++        pack_trace.reset();
++        if (!HostCapacityTest::finish(test_host,pack_first_crossing,pack_last_crossing)) return 25;
++        if (HostCapacityTest::next()) sceAppMgrLoadExec("app0:eboot.bin",nullptr,nullptr);
++    }
+     if (paired_pkg && result_code==0 && !gpu_pass) {
+         FILE *flag=fopen(VitaEnhancedTrace::next_pass,"w");
+         if (!flag) return 25;
+--- /dev/null
++++ b/native/arcade/remote_field.h
+@@ -0,0 +1,40 @@
++#pragma once
++#include "remote_playout.h"
++
++class RemoteField {
++    std::array<RemotePlayout,8> sources{};
++    uint8_t peers{};
++public:
++    bool enabled{};
++    unsigned chosen[8]{}, attempted[8]{}, held[8]{};
++    bool active() const { return peers!=0; }
++    void arm(uint8_t mask) {
++        if (mask==peers) return;
++        for(unsigned i=0;i<sources.size();++i) {
++            sources[i].arm((mask & (1u<<i))!=0);
++            if(!(mask & (1u<<i))) chosen[i]=attempted[i]=held[i]=0;
++        }
++        peers=mask;
++    }
++    void receive(unsigned seat,uint32_t frame,const uint8_t *record) {
++        if(seat<sources.size() && (peers & (1u<<seat)))
++            sources[seat].receive(frame,RemotePose::from_record(record));
++    }
++    RemotePlayout *lookup(uint32_t owner,const uint8_t *ram) {
++        constexpr unsigned first_peer=0x400f80, stride=0x280;
++        const unsigned offset=owner-first_peer;
++        if(offset>=7*stride || offset%stride) return nullptr;
++        const unsigned car=ram[owner-0x400000+4];
++        if(car>=8 || !(ram[0xd833] & (1u<<car))) return nullptr;
++        const unsigned id=ram[0xd827+car];
++        return id>=1 && id<=8 && (peers & (1u<<(id-1))) ? &sources[id-1] : nullptr;
++    }
++    bool choose(RemotePlayout &source,uint32_t frame,uint8_t car) {
++        const unsigned seat=unsigned(&source-sources.data());
++        ++attempted[seat];
++        if (!source.choose(frame,car)) return false;
++        ++chosen[seat]; held[seat]+=source.selected.mark.under;
++        return true;
++    }
++};
++inline RemoteField remote_field;
+--- a/native/arcade/remote_projection.h
++++ b/native/arcade/remote_projection.h
+@@ -2,6 +2,7 @@
+ #include "vita_reports.h"
+ #include "remote_playout.h"
+ #include <cstdint>
++#include <limits>
+ 
+ // Single-threaded diagnostic around the Enhanced GXM main-viewport scene walk.
+ struct RemoteProjection {
+@@ -13,11 +14,14 @@
+     Car cars[2]{};
+     bool active{}, started{}, failed{};
+     int older{}, newer{};
+-    float alpha{};
++    float alpha{}, horizon_old{}, horizon_new{}, sky_offset{}, height{}, body_pitch{};
++    int sky_reg{}, sky_draw{-1}, gas{}, brake{};
+     VitaReportText batch{};
+     void start(bool trace) {
+         active=trace;
+         cars[0]=cars[1]={};
++        horizon_old=horizon_new=std::numeric_limits<float>::quiet_NaN();
++        sky_draw=-1;
+     }
+     void flush(VitaReports &reports) {
+         if (!batch.size || failed) return;
+@@ -28,17 +32,19 @@
+     }
+     void submit(VitaReports &reports, unsigned tick, uint32_t serial, uint32_t refresh, uint64_t stamp) {
+         if (!active || failed) return;
+-        if (!started && !batch.size) batch.print("tick,previous_latch,refresh,submit_ns,older,newer,alpha,local_poly,local_quality,local_x,local_y,local_depth,local_linear_y,local_linear_depth,peer_poly,peer_quality,peer_x,peer_y,peer_depth,peer_linear_y,peer_linear_depth,source_latest,source_a_lo,source_a_hi,source_b_lo,source_b_hi,source_target,queue_age_ticks,fallback_a,fallback_b\n");
++        if (!started && !batch.size) batch.print("tick,previous_latch,refresh,submit_ns,older,newer,alpha,local_poly,local_quality,local_x,local_y,local_depth,local_linear_y,local_linear_depth,peer_poly,peer_quality,peer_x,peer_y,peer_depth,peer_linear_y,peer_linear_depth,source_latest,source_a_lo,source_a_hi,source_b_lo,source_b_hi,source_target,queue_age_ticks,fallback_a,fallback_b,sky_reg,sky_draw,sky_offset,horizon_old,horizon_new,car_world_y,body_pitch,gas,brake\n");
+         batch.print("%u,%u,%u,%llu,%d,%d,%.9g",tick,serial,refresh,(unsigned long long)stamp,older,newer,double(alpha));
+         for (const Car &c : cars)
+             batch.print(",%u,%d,%.9g,%.9g,%.9g,%.9g,%.9g",c.polygon,c.quality,double(c.x),double(c.y),double(c.depth),double(c.linear_y),double(c.linear_depth));
+         const auto a=remote_playout.at(older),b=remote_playout.at(newer);
+         const double target=a.valid && b.valid ? std::lerp(a.position,b.position,double(alpha)) : -1;
+         const double age=a.valid && b.valid ? std::lerp(a.latest-a.position,b.latest-b.position,double(alpha)) : -1;
+-        batch.print(",%lld,%lld,%lld,%lld,%lld,%.5f,%.5f,%d,%d\n",(long long)remote_playout.latest(),
++        batch.print(",%lld,%lld,%lld,%lld,%lld,%.5f,%.5f,%d,%d",(long long)remote_playout.latest(),
+             (long long)a.lo,(long long)a.hi,(long long)b.lo,(long long)b.hi,target,age,
+             a.valid ? int(a.under) : -1,b.valid ? int(b.under) : -1);
+-        if (sizeof(batch.bytes)-batch.size<520) flush(reports);
++        batch.print(",%d,%d,%.4f,%.5f,%.5f,%.5f,%.0f,%d,%d\n",sky_reg,sky_draw,double(sky_offset),
++                    double(horizon_old),double(horizon_new),double(height),double(body_pitch),gas,brake);
++        if (sizeof(batch.bytes)-batch.size<660) flush(reports);
+     }
+ };
+ inline RemoteProjection remote_projection;
+--- a/reference/model1-recomps/src/host/model1_lan.h
++++ b/reference/model1-recomps/src/host/model1_lan.h
+@@ -16,6 +16,7 @@
+ 	bool active() const { return m_player != 0; }
+ 	int player() const { return m_player; }
+ 	int role() const { return m_player == 1 ? 1 : 2; }
++	uint8_t peer_mask() const { return active() ? uint8_t(m_active_mask & ~(1u << (m_player-1))) : 0; }
+ 	int racers() const { return std::popcount(m_active_mask); }
+ 	bool running() const { return m_running; }
+ 	bool host() const { return m_player == 1; }
+@@ -83,7 +84,7 @@
+     // Receiver-side trace for the two-cabinet Vita-host study.
+     uint32_t guest_frame() const { return m_guest_frame; }
+     uint64_t guest_applied_at() const { return m_guest_applied_at; }
+-    void (*remote_received)(uint32_t,const m1comm::memory &) = nullptr;
++    void (*remote_received)(unsigned,uint32_t,const m1comm::memory &) = nullptr;
+     bool study_transport=true;
+ 	bool update(lan_session &session, uint64_t now, model1 &machine)
+ 	{
+@@ -189,8 +190,8 @@
+ 			const bool has_extra = bytes.size() == model1_link::PACKET_SIZE + race_data{}.size();
+ 			const auto packet = std::span(bytes).first(has_extra ? model1_link::PACKET_SIZE : bytes.size());
+ 			if (m_peers[i].take(packet)) {
+-                if (remote_received && m_count==2 && m_wire_phase==0x14 && m_peers[i].memory()[4])
+-                    remote_received(m_peers[i].frame(),m_peers[i].memory());
++                if (remote_received && m_wire_phase==0x14 && m_peers[i].memory()[4])
++                    remote_received(i,m_peers[i].frame(),m_peers[i].memory());
+                 m_received_inputs[i]=is_delta ? history : model1_link::delta::history{};
+                 const uint32_t advance=m_peers[i].frame()-previous_frame;
+                 if (is_delta && had_packet && advance>1 && advance<=history.count)
+--- a/reference/model1-recomps/src/machine/model1.cpp
++++ b/reference/model1-recomps/src/machine/model1.cpp
+@@ -10,6 +10,7 @@
+ #ifdef VR_REMOTE_MOTION
+ #include "remote_draw.h"
+ #include "remote_playout.h"
++#include "remote_field.h"
+ #endif
+ #ifdef VR_GXM_STAGE_TRACE
+ #include "vita_enhanced_cost.h"
+@@ -925,10 +926,14 @@
+ uint16_t model1::read16(uint32_t a)
+ {
+ #ifdef VR_REMOTE_MOTION
+-    constexpr uint32_t peer_record=0x400f80;
+-    if (remote_playout.active && a-peer_record<=0xb4 && m_maincpu.reg(19)==peer_record &&
+-        remote_playout.selected.mark.valid && remote_playout.selected.mark.local==m_frame) {
+-        const auto &p=remote_playout.selected.pose;
++    const uint32_t peer_record=m_maincpu.reg(19);
++    RemotePlayout *pose_source=nullptr;
++    if (a-peer_record<=0xb4 && m_maincpu.pc()>=0xfefbae && m_maincpu.pc()<=0xfefcfe) {
++        if (remote_field.active()) pose_source=remote_field.lookup(peer_record,m_ram_a.data());
++        else if (remote_playout.active && peer_record==0x400f80) pose_source=&remote_playout;
++    }
++    if (pose_source && pose_source->selected.mark.valid && pose_source->selected.mark.local==m_frame) {
++        const auto &p=pose_source->selected.pose;
+         switch (m_maincpu.pc()) {
+         case 0xfefc4f: if (a==peer_record+0x2a) return p.angles[0]; break;
+         case 0xfefc5c: if (a==peer_record+0x2e) return p.angles[1]; break;
+@@ -986,28 +991,33 @@
+ #ifdef VR_REMOTE_MOTION
+     // FEFB8F draws another car. Its X/Z translation feeds the whole model,
+     // including wheels; ordinary game, contact and link-board reads bypass it.
+-    constexpr uint32_t guest = 0x400f80;
+-    if (remote_draw.active && a-guest<=0x52 && m_maincpu.reg(19)==guest) {
+-        if (a==guest+0x1e && m_maincpu.pc()==0xfefb9f) {
+-            float z;
+-            uint32_t speed;
+-            std::memcpy(&z,m_ram_a.data()+(guest-0x400000)+0x26,4);
+-            std::memcpy(&speed,m_ram_a.data()+(guest-0x400000)+0x14,4);
+-            remote_draw.sample(uint32_t(m_frame),{std::bit_cast<float>(value),z},speed);
+-            if (remote_playout.active) {
+-                if (remote_playout.choose(uint32_t(m_frame),m_ram_a[guest-0x400000+4]))
+-                    return std::bit_cast<uint32_t>(remote_playout.selected.pose.x);
++    const uint32_t guest=m_maincpu.reg(19);
++    const uint32_t draw_pc=m_maincpu.pc();
++    if (a-guest<=0x52 && draw_pc>=0xfefb9f && draw_pc<=0xfefcb8) {
++        RemotePlayout *source=nullptr;
++        const bool single=remote_draw.active && guest==0x400f80;
++        if (remote_field.active()) source=remote_field.lookup(guest,m_ram_a.data());
++        else if (single && remote_playout.active) source=&remote_playout;
++        if ((single || source) && a==guest+0x1e && draw_pc==0xfefb9f) {
++            if (single) {
++                float z; uint32_t speed;
++                std::memcpy(&z,m_ram_a.data()+(guest-0x400000)+0x26,4);
++                std::memcpy(&speed,m_ram_a.data()+(guest-0x400000)+0x14,4);
++                remote_draw.sample(uint32_t(m_frame),{std::bit_cast<float>(value),z},speed);
++            }
++            if (source) {
++                const auto car=m_ram_a[guest-0x400000+4];
++                const bool valid=single ? source->choose(uint32_t(m_frame),car) :
++                    remote_field.choose(*source,uint32_t(m_frame),car);
++                if (valid) return std::bit_cast<uint32_t>(source->selected.pose.x);
+             } else if (remote_draw.trial) return std::bit_cast<uint32_t>(remote_draw.shown.x);
+-        } else if (remote_playout.active) {
+-            const auto &choice=remote_playout.selected;
+-            if (choice.mark.valid && choice.mark.local==m_frame) {
+-                const uint32_t pc=m_maincpu.pc();
+-                if (a==guest+0x22 && pc==0xfefba4) return std::bit_cast<uint32_t>(choice.pose.y);
+-                if (a==guest+0x26 && pc==0xfefba9) return std::bit_cast<uint32_t>(choice.pose.z);
+-                if (a==guest+0x52 && (pc==0xfefc0e || pc==0xfefcb8))
+-                    return std::bit_cast<uint32_t>(choice.pose.height);
+-            }
+-        } else if (a==guest+0x26 && m_maincpu.pc()==0xfefba9 &&
++        } else if (source && source->selected.mark.valid && source->selected.mark.local==m_frame) {
++            const auto &pose=source->selected.pose;
++            if (a==guest+0x22 && draw_pc==0xfefba4) return std::bit_cast<uint32_t>(pose.y);
++            if (a==guest+0x26 && draw_pc==0xfefba9) return std::bit_cast<uint32_t>(pose.z);
++            if (a==guest+0x52 && (draw_pc==0xfefc0e || draw_pc==0xfefcb8))
++                return std::bit_cast<uint32_t>(pose.height);
++        } else if (single && !source && a==guest+0x26 && draw_pc==0xfefba9 &&
+                    remote_draw.trial && remote_draw.seen && remote_draw.tick==m_frame) {
+             return std::bit_cast<uint32_t>(remote_draw.shown.z);
+         }
+--- a/reference/model1-recomps/src/machine/model1_video.cpp
++++ b/reference/model1-recomps/src/machine/model1_video.cpp
+@@ -1720,6 +1720,21 @@
+                 }
+                 remote_projection.older=m_logic[0].frame; remote_projection.newer=m_logic[1].frame;
+                 remote_projection.alpha=m_alpha;
++                auto horizon=[&](const logic_frame &scene) {
++                    const auto &cam=scene.camera;
++                    if (!scene.has_camera || std::abs(cam[4])<.01f)
++                        return std::numeric_limits<float>::quiet_NaN();
++                    const float up_z=m_view->ayys*cam[3]+m_view->ayyc*cam[5];
++                    return float(m_view->yc-m_view->viewy)+m_view->zoomy*up_z/cam[4];
++                };
++                remote_projection.horizon_old=horizon(m_logic[0]);
++                remote_projection.horizon_new=horizon(m_logic[1]);
++                float dx;
++                smooth_sky_shift(dx,remote_projection.sky_offset);
++                remote_projection.sky_reg=m_tiles.tile_r(0x5006)&1023;
++                remote_projection.height=std::bit_cast<float>(read32(0x400d22));
++                remote_projection.body_pitch=int16_t(read16(0x400d4c));
++                remote_projection.gas=m_analog_inputs[1]; remote_projection.brake=m_analog_inputs[2];
+             }
+         }
+     }

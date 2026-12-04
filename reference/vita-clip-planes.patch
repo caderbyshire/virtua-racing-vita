@@ -1,0 +1,20 @@
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -1854,6 +1854,7 @@
+ 	const bool nearest_mesh=indexed && std::fegetround()==FE_TONEAREST;
+ 	const VitaMeshTransform mesh_transform(m_view->translation,m_view->vxx,m_view->vyy,m_view->vzz,
+ 		m_view->ayys,m_view->ayyc,nearest_mesh);
++	const VitaClipPlanes mesh_planes(m_view->a_bottom,m_view->a_top,m_view->a_left,m_view->a_right,nearest_mesh);
+ 	const bool blend_normals=nearest_mesh && m_shade_from && m_alpha<1;
+ 	const VitaMeshRotation normal_from(m_shade_from,blend_normals),normal_to(m_shade_to,blend_normals);
+ #endif
+@@ -2037,6 +2038,9 @@
+ 		if (indexed) {
+ 			const auto clip_code = [&](point_t *p) -> unsigned {
+ 				if (p->mesh_clip == 0xff) {
++#if defined(__vita__) && defined(__ARM_NEON)
++					if (mesh_planes.classify(p->x,p->y,p->z,p->mesh_clip)) return p->mesh_clip;
++#endif
+ 					view_t *view = m_view.get();
+ 					p->mesh_clip = unsigned(fclip_isc_bottom(view, p)) | (unsigned(fclip_isc_top(view, p)) << 1) |
+ 						(unsigned(fclip_isc_left(view, p)) << 2) | (unsigned(fclip_isc_right(view, p)) << 3);

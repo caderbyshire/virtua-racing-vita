@@ -1,0 +1,143 @@
+--- a/src/machine/s24tile.h
++++ b/src/machine/s24tile.h
+@@ -2,6 +2,7 @@
+ // 64x64 maps of 8x8 4bpp tiles, per-layer scroll, line scroll and the 128-pixel window mask.
+ // Ported from MAME's segaic24.cpp (BSD-3-Clause, copyright-holders: Olivier Galibert).
+ #pragma once
++#include <bit>
+ #include "mame_lite.h"
+ 
+ class segas24_tile
+@@ -172,7 +173,13 @@
+ 	{
+ 		m_pens = pens;
+ 		if (pix[0].empty()) {
+-			for (int l = 0; l < 4; l++) { pix[l].resize(512 * 512); flags[l].resize(512 * 512); }
++			for (int l = 0; l < 4; l++) {
++				pix[l].resize(512 * 512);
++				flags[l].resize(512 * 512);
++#if defined(__vita__) || defined(VR_VITA_TILES)
++				m_rows[l].resize(512);
++#endif
++			}
+ 			m_dirty = true;
+ 		}
+ 		unsigned decoded_maps = 0;
+@@ -382,6 +389,12 @@
+ private:
+ 	static constexpr uint32_t tile_mask = 0x3fff;
+ 	std::vector<uint16_t> pix[4];
++#if defined(__vita__) || defined(VR_VITA_TILES)
++	// Each bit describes eight adjoining source pixels. The two priority
++	// masks let transparent HUD regions skip reading pens or writing pixels.
++	struct row_coverage { uint64_t visible[2]{}, flat{}; };
++	std::vector<row_coverage> m_rows[4];
++#endif
+ 	std::vector<uint8_t> flags[4];
+ 	const uint32_t *m_pens = nullptr;
+ 	bool m_dirty = true;                        // everything to decode
+@@ -419,6 +432,15 @@
+ 		for (int y = 0; y < 8; y++) {
+ 			const uint32_t row = (uint32_t(c[y * 2]) << 16) | c[y * 2 + 1];
+ 			const size_t base = size_t(ty * 8 + y) * 512 + tx * 8;
++#if defined(__vita__) || defined(VR_VITA_TILES)
++			auto &coverage = m_rows[l][ty * 8 + y];
++			const uint64_t bit = uint64_t(1) << tx;
++			coverage.visible[1 - cat] &= ~bit;
++			if (row) coverage.visible[cat] |= bit;
++			else coverage.visible[cat] &= ~bit;
++			if (row == (row & 15) * 0x11111111u) coverage.flat |= bit;
++			else coverage.flat &= ~bit;
++#endif
+ 			for (int x = 0; x < 8; x++) {
+ 				const uint8_t p = (row >> (28 - 4 * x)) & 0xf;
+ 				pm[base + x] = uint16_t(color * 16 + p);
+@@ -435,11 +457,58 @@
+ 	uint8_t pen_at(uint32_t coord) const { return uint8_t(pix[(coord >> 18) & 3][coord & 0x3ffff] & 0xf); }
+ private:
+ 
++#if defined(__vita__) || defined(VR_VITA_TILES)
++	// x..x+count is contiguous in this source row and never crosses its wrap.
++	void draw_pen_run(int map, int sy, int x, int count, uint32_t *dest, unsigned priority, bool opaque) const
++	{
++		const auto &coverage = m_rows[map][sy];
++		const uint64_t visible = coverage.visible[priority];
++		if (!opaque && !visible) return;
++		const int end = x + count;
++		const uint16_t *pens = &pix[map][sy * 512];
++		const uint8_t *categories = &flags[map][sy * 512];
++		while (x < end) {
++			const int tile = x >> 3;
++			const int next = std::min(end, (tile + 1) * 8);
++			const uint64_t bit = uint64_t(1) << tile;
++			if (!opaque && !(visible & bit)) {
++				const uint64_t remaining = visible >> tile;
++				if (!remaining) return;
++				const int first = std::min(end, (tile + int(std::countr_zero(remaining))) * 8);
++				dest += first - x;
++				x = first;
++				continue;
++			}
++			if (coverage.flat & bit) {
++				std::fill_n(dest, next - x, m_pens[pens[x] & 0x1fff]);
++			} else if (opaque) {
++				for (int i = x; i < next; ++i) dest[i-x] = m_pens[pens[i] & 0x1fff];
++			} else {
++				for (int i = x; i < next; ++i)
++					if (categories[i] == (0x10 | priority)) dest[i-x] = m_pens[pens[i] & 0x1fff];
++			}
++			dest += next - x;
++			x = next;
++		}
++	}
++#endif
+ 	void draw_scrolled(bitmap_rgb32 &bm, const rectangle &c, int l, int scrollx, int scrolly, uint16_t tpri, int fl)
+ 	{
+ 		uint8_t want = uint8_t(tpri | 0x10);
+ 		// c is in arcade pixels (0..495); the destination is offset by m_ox
+ 		const int x0 = std::max({c.min_x, 0, -m_ox}), x1 = std::min({c.max_x, 495, bm.width() - 1 - m_ox});
++#if defined(__vita__) || defined(VR_VITA_TILES)
++		if (!m_coord && x0 <= x1) {
++			for (int y = std::max(c.min_y, 0); y <= std::min({c.max_y, 383, bm.height() - 1}); ++y) {
++				const int sx = (x0 + scrollx) & 511, sy = (y + scrolly) & 511;
++				const int count = x1 - x0 + 1, first = std::min(count, 512 - sx);
++				uint32_t *dst = &bm.pix(y, x0 + m_ox);
++				draw_pen_run(l, sy, sx, first, dst, tpri, fl & DRAW_OPAQUE);
++				if (first < count) draw_pen_run(l, sy, 0, count - first, dst + first, tpri, fl & DRAW_OPAQUE);
++			}
++			return;
++		}
++#endif
+ 		for (int y = std::max(c.min_y, 0); y <= std::min({c.max_y, 383, bm.height() - 1}); y++)
+ 			for (int x = x0; x <= x1; x++) {
+ 				size_t i = size_t((y + scrolly) & 511) * 512 + ((x + scrollx) & 511);
+@@ -473,7 +542,7 @@
+ 				if (win) m = ~m;
+ 				int llx1 = llx >= 128 ? 128 : llx;
+ 				while (cur_x < llx1) {
+-					const int end = m ? std::min(llx1, (cur_x + 8) & ~7) : llx1;
++					const int end = m && m != 0xffff ? std::min(llx1, (cur_x + 8) & ~7) : llx1;
+ 					const int count = end - cur_x;
+ 					// Each window bit covers eight destination pixels, including partial runs at wraps.
+ 					if (!(m & (0x8000 >> (cur_x >> 3)))) {
+@@ -484,12 +553,19 @@
+ 									dst[x] = m_pens[src[x] & 0x1fff];
+ 									crd[x] = coord + x;
+ 								}
+-						} else if (opaque) {
++						}
++#if defined(__vita__) || defined(VR_VITA_TILES)
++						else {
++							draw_pen_run(l, (sy + y) & 511, (src - pixels) & 511, count, dst, tpri & 1, opaque);
++						}
++#else
++						else if (opaque) {
+ 							for (int x = 0; x < count; x++) dst[x] = m_pens[src[x] & 0x1fff];
+ 						} else {
+ 							for (int x = 0; x < count; x++)
+ 								if (srct[x] == tpri) dst[x] = m_pens[src[x] & 0x1fff];
+ 						}
++#endif
+ 					}
+ 					src += count; srct += count; dst += count;
+ 					if (crd) crd += count;

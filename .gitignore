@@ -1,0 +1,15 @@
+/builds/
+/.toolchains/
+/reference/model1-recomps/
+/roms/*
+!/roms/README.md
+/native/arcade/art/*.png
+__pycache__/
+*.vpk
+*.elf
+*.self
+*.bin
+*.vra
+*.zip
+*.core
+*.keystore

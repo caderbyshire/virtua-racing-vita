@@ -1,0 +1,118 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -5,6 +5,9 @@
+ #include <algorithm>
+ #include <cstdlib>
+ #include "parallel.h"
++#if defined(__vita__) || defined(VR_VITA_BACKGROUND)
++#include "vita_backdrop.h"
++#endif
+ #include <cmath>
+ #include <unordered_map>
+ #include <array>
+@@ -131,6 +134,13 @@
+ 	};
+ #endif
+ 
++#if defined(__vita__) || defined(VR_VITA_BACKGROUND)
++	struct drawing_sample {
++		bool requested = false, overlapped = false;
++		uint64_t backdrop_ns = 0, wait_ns = 0;
++	} vita_draw;
++	uint64_t raster_us() const { return uint64_t(m_raster_ms * 1000); }
++#endif
+ 	explicit model1(regions &&r);
+ 	game::id title() const { return m_regions.title; }
+ 	void reset();
+@@ -691,6 +701,11 @@
+ 	int m_frame_quads = 0, m_last_quads = 0;
+ 	bool m_above_hud_seen = false;   // this frame's list has objects drawn over the HUD (VF has none)
+ 	side_job m_layers_job;           // in parts, the 2D layers made while the 3D is walked (screen_update)
++#if defined(__vita__) || defined(VR_VITA_BACKGROUND)
++	VitaBackdrop m_backdrop;
++	bool m_backdrop_pending = false;
++	void finish_vita_backdrop();
++#endif
+ 	uint64_t m_walk_ns = 0;          // the last picture's walk of the 3D below the HUD
+ 	bool m_defer_capture = false, m_capture_pending = false;
+ 	std::function<void()> m_picture_tail;   // render_smooth's own after the picture, run before machine_free
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -1747,6 +1747,17 @@
+ 	return true;
+ }
+ 
++#if defined(__vita__) || defined(VR_VITA_BACKGROUND)
++void model1::finish_vita_backdrop()
++{
++	if (!m_backdrop_pending) return;
++	const uint64_t start = vita_draw.requested ? trace_ns() : 0;
++	m_backdrop.wait();
++	if (vita_draw.requested) vita_draw.wait_ns += trace_ns() - start;
++	m_backdrop_pending = false;
++}
++#endif
++
+ void model1::screen_update(bitmap_rgb32 &bitmap, const rectangle &cliprect)
+ {
+ #ifdef M1_ALWAYS_FRAME_TIMINGS
+@@ -1850,6 +1861,37 @@
+ 	static const bool no_overlap = getenv("M1_NO_LAYER_OVERLAP") != nullptr;
+ 	// (only beside a walk long enough to hide them: without, handing them over costs more than it saves)
+ 	const bool overlap = m_parts && g3 && !no_overlap && m_walk_ns >= 1500000;
++#if defined(__vita__) || defined(VR_VITA_BACKGROUND)
++	// In a 1x race the four background layers read the tile chip and palette.
++	// The 3D list can prepare its first batch while those pixels are written.
++	// Synchronize before any polygon reads or writes the target.
++	if (vita_draw.requested) {
++		vita_draw.overlapped = false;
++		vita_draw.backdrop_ns = vita_draw.wait_ns = 0;
++	}
++	const auto mode = m_ram_b[0x1138];
++	bool background = !no_overlap && !no_polys && !g3 && !m_parts &&
++		m_scale == 1 && !m_ext && !m_free_cam && !m_edge_aa && !m_tile_slide_interpolating &&
++		(mode == 0x12 || mode == 0x14);
++	if (background) {
++		std::array<float, SCREEN_H> rows;
++		for (int layer : {6, 4, 2, 0})
++			if (smooth_tile_slide(layer, rows)) { background = false; break; }
++	}
++	auto paint_backdrop = [&] {
++		const uint64_t start = vita_draw.requested ? trace_ns() : 0;
++		layers_below();
++		if (vita_draw.requested) vita_draw.backdrop_ns = trace_ns() - start;
++	};
++	struct backdrop_guard {
++		model1 &machine;
++		~backdrop_guard() { machine.finish_vita_backdrop(); }
++	} guard{*this};
++	if (background && m_backdrop.start(paint_backdrop)) {
++		m_backdrop_pending = true;
++		if (vita_draw.requested) vita_draw.overlapped = true;
++	} else
++#endif
+ 	if (overlap)
+ 		m_layers_job.start([&] {
+ 			android_frame_trace trace("M1 2D beside the 3D");
+@@ -1893,6 +1935,9 @@
+ 		if (g3) gpu3d_begin(bitmap);
+ 		const uint64_t walk0 = trace_ns();
+ 		if (!no_polys) tgp_render(bitmap, cliprect, RENDER_BELOW_HUD);
++#if defined(__vita__) || defined(VR_VITA_BACKGROUND)
++		finish_vita_backdrop();    // includes empty lists with no raster batch
++#endif
+ 		m_walk_ns = trace_ns() - walk0;
+ 		if (overlap) m_layers_job.wait("M1 2D wait");
+ 		// In parts the HUD's image is made here, before the game's next frame may start (below):
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -817,6 +817,9 @@
+ 
+ 	if (m_rec) { if (count > 0) record_quads(view, count); }
+ 	else {
++#if defined(__vita__) || defined(VR_VITA_BACKGROUND)
++		if (count) finish_vita_backdrop();
++#endif
+ 		const uint64_t t0 = trace_ns();
+ 		// Shadows can depend on the picture beneath the overlay, which is on the GPU.
+ 		if (m_overlay_separate && std::any_of(m_quadind.get(), m_quadind.get() + count,

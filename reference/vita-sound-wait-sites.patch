@@ -1,0 +1,32 @@
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -536,6 +536,9 @@
+ void model1::irq_mask_w(u8 data)
+ {
+ #ifdef __vita__
++#ifdef VR_LINK_SOUND_WAIT_TRACE
++	SoundWaitScope trace(SoundWaitSite::irq_mask);
++#endif
+ 	m_vita_sound.sync();
+ #endif
+ 	m_irq_mask = data;
+@@ -564,6 +567,9 @@
+ uint8_t model1::uart_status()
+ {
+ #ifdef __vita__
++#ifdef VR_LINK_SOUND_WAIT_TRACE
++	SoundWaitScope trace(SoundWaitSite::uart_status);
++#endif
+ 	m_vita_sound.sync();
+ #endif
+ 	uint8_t st = 0x80;                                    // DSR
+@@ -576,6 +582,9 @@
+ uint8_t model1::uart_read()
+ {
+ #ifdef __vita__
++#ifdef VR_LINK_SOUND_WAIT_TRACE
++	SoundWaitScope trace(SoundWaitSite::uart_read);
++#endif
+ 	m_vita_sound.sync();
+ #endif
+ #ifdef VR_LINK_SOUND_ORACLE

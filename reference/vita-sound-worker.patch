@@ -1,0 +1,187 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -25,6 +25,9 @@
+ #include "s24tile.h"
+ #include "../gpu/gpu3d.h"
+ #include "m1audio.h"
++#ifdef __vita__
++#include "vita_sound_batch.h"
++#endif
+ #include "model1io.h"
+ #include "model1io2.h"
+ #include "m1comm.h"
+@@ -419,7 +422,15 @@
+ 	// collects here until the host takes it.
+ 	void enable_sound();
+ 	void set_volumes(float music, float effects);   // music / effects and voices, 1 = as the cabinet
+-	m1audio *audio() { return m_audio.get(); }
++	m1audio *audio() {
++#ifdef __vita__
++		m_vita_sound.sync();
++#endif
++		return m_audio.get();
++	}
++#ifdef __vita__
++	const VitaSoundBatch::Measurements &sound_work() const { return m_vita_sound.stats; }
++#endif
+ 	std::vector<int16_t> m_audio_out;
+ 
+ 	struct spoint_t
+@@ -901,10 +912,13 @@
+ 	int m_uart_txbuf = -1, m_uart_shift = -1, m_uart_rx = -1;
+ 	int m_uart_shift_left = 0, m_uart_rx_left = 0;
+ 	std::unique_ptr<class m1audio> m_audio;
++#ifdef __vita__
++	mutable VitaSoundBatch m_vita_sound;
++#endif
+ 	void uart_write(uint8_t v);
+ 	uint8_t uart_status();
+ 	uint8_t uart_read();
+-	void uart_tick(int cycles);
++	int uart_tick(int cycles);
+ 	void sound_ready();
+ 	// I/O board stand-in (MAME 0.190's io_r/io_w/network_ctl): its Z80 program isn't in this set.
+ 	std::unique_ptr<model1io> m_ioboard;   // the real I/O board, when its program is there
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -50,6 +50,9 @@
+ 
+ void model1::reset()
+ {
++#ifdef __vita__
++	m_vita_sound.sync();
++#endif
+ 	m_scanline = 0;
+ 	if (m_comm) m_comm->reset();
+ 	m_tgp_cycles = 0;
+@@ -103,6 +106,9 @@
+ 
+ bool model1::save_simulation_state(simulation_state &saved) const
+ {
++#ifdef __vita__
++	m_vita_sound.sync();
++#endif
+ 	if (m_comm || m_ioboard2) return false;
+ 	saved.cpu = m_maincpu.save_state();
+ 	saved.frame = m_frame;
+@@ -172,6 +178,9 @@
+ 
+ bool model1::load_simulation_state(const simulation_state &saved)
+ {
++#ifdef __vita__
++	m_vita_sound.sync();
++#endif
+ 	if (m_comm || m_ioboard2 || bool(m_lle) != bool(saved.lle) ||
+ 		bool(m_ioboard) != bool(saved.io_board) ||
+ 		saved.ram_a.size() != m_ram_a.size() || saved.ram_b.size() != m_ram_b.size() ||
+@@ -306,6 +315,15 @@
+ 	const uint64_t frame = m_frame, tgp_cycles = m_tgp_cycles;
+ 	m_simulation_sample = trace_simulation ? &sample : nullptr;
+ #endif
++#ifdef __vita__
++	if (m_audio && !m_scanline && !on_line && !on_instruction && !m_comm)
++		m_vita_sound.begin(*m_audio, m_audio_out, m_uart_rx, m_uart_rx_left,
++			CYCLES_PER_LINE, UART_BYTE_CYCLES, CYCLES_PER_LINE * 1e6 / CPU_CLOCK, m_simulation_sample != nullptr);
++	struct finish_sound {
++		VitaSoundBatch &batch;
++		~finish_sound() { batch.end(); }
++	} finish{m_vita_sound};
++#endif
+ 	do { run_scanline(); } while (m_scanline);
+ #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
+ 	m_simulation_sample = nullptr;
+@@ -375,10 +393,14 @@
+ #endif
+ 	timer_tick(CYCLES_PER_LINE);
+ 	io_board_tick(CYCLES_PER_LINE);
+-	uart_tick(CYCLES_PER_LINE);
++	[[maybe_unused]] const int command = uart_tick(CYCLES_PER_LINE);
+ #if (defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)) || defined(__vita__)
+ 	const int64_t end_io = sample ? sample->now() : 0;
+ 	if (sample) sample->io += end_io - begin_io;
++#endif
++#ifdef __vita__
++	if (m_vita_sound.active() && BIT(m_irq_mask, 3)) m_vita_sound.queue(command);
++	else
+ #endif
+ 	if (m_audio)
+ 		m_audio->run(CYCLES_PER_LINE * 1e6 / CPU_CLOCK, m_audio_out);
+@@ -437,6 +459,9 @@
+ 
+ void model1::irq_mask_w(u8 data)
+ {
++#ifdef __vita__
++	m_vita_sound.sync();
++#endif
+ 	m_irq_mask = data;
+ 	sound_ready();
+ }
+@@ -462,6 +487,9 @@
+ 
+ uint8_t model1::uart_status()
+ {
++#ifdef __vita__
++	m_vita_sound.sync();
++#endif
+ 	uint8_t st = 0x80;                                    // DSR
+ 	if (m_uart_txbuf < 0) st |= 0x01;                     // TxRDY
+ 	if (m_uart_rx >= 0) st |= 0x02;                       // RxRDY
+@@ -471,15 +499,19 @@
+ 
+ uint8_t model1::uart_read()
+ {
++#ifdef __vita__
++	m_vita_sound.sync();
++#endif
+ 	uint8_t v = m_uart_rx >= 0 ? uint8_t(m_uart_rx) : 0;
+ 	m_uart_rx = -1;
+ 	return v;
+ }
+ 
+-void model1::uart_tick(int cycles)
+-{
++int model1::uart_tick(int cycles)
++{
++	int command = -1;
+ 	if (m_uart_shift >= 0 && (m_uart_shift_left -= cycles) <= 0) {
+-		if (m_audio) m_audio->rx_byte(uint8_t(m_uart_shift));
++		command = m_uart_shift;
+ 		m_uart_shift = -1;
+ 		if (m_uart_txbuf >= 0) {
+ 			m_uart_shift = m_uart_txbuf;
+@@ -488,6 +520,10 @@
+ 			sound_ready();
+ 		}
+ 	}
++#ifdef __vita__
++	if (m_vita_sound.active() && BIT(m_irq_mask, 3)) return command;
++#endif
++	if (command >= 0 && m_audio) m_audio->rx_byte(uint8_t(command));
+ 	// replies from the sound board, at the same rate
+ 	if (m_uart_rx_left > 0) m_uart_rx_left -= cycles;
+ 	if (m_audio && m_audio->tx_pending() && m_uart_rx < 0 && m_uart_rx_left <= 0) {
+@@ -495,10 +531,14 @@
+ 		m_uart_rx_left = UART_BYTE_CYCLES;
+ 		sound_ready();
+ 	}
++	return command;
+ }
+ 
+ void model1::enable_sound()
+ {
++#ifdef __vita__
++	m_vita_sound.end();
++#endif
+ 	m_audio = std::make_unique<m1audio>(m_regions.sndcpu, m_regions.pcm1, m_regions.pcm2);
+ 	if (!m_regions.mpegcpu.empty() && !m_regions.mpeg.empty())
+ 		m_audio->attach_dsb(m_regions.mpegcpu, m_regions.mpeg);
+@@ -507,6 +547,9 @@
+ 
+ void model1::set_volumes(float music, float effects)
+ {
++#ifdef __vita__
++	m_vita_sound.sync();
++#endif
+ 	if (m_audio) m_audio->set_volumes(music, effects);
+ }
+ 

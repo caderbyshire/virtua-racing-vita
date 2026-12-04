@@ -1,0 +1,204 @@
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -38,10 +38,14 @@
+ 
+ static const VitaRomModel *vita_rom_model(uint32_t address, uint32_t limit)
+ {
+-	const auto *end = std::end(vita_models);
+-	const auto *model = std::lower_bound(std::begin(vita_models), end, address,
+-		[](const VitaRomModel &entry, uint32_t value) { return entry.address < value; });
+-	return model != end && model->address == address && (!limit || limit >= model->face_count) ? model : nullptr;
++	const unsigned page=address >> 8;
++	if (page+1 >= std::size(vita_model_pages)) return nullptr;
++	for (unsigned i=vita_model_pages[page];i<vita_model_pages[page+1];++i) {
++		const auto &m=vita_models[i];
++		if (m.address==address) return !limit || limit>=m.face_count ? &m : nullptr;
++		if (m.address>address) break;
++	}
++	return nullptr;
+ }
+ 
+ bool model1::prepare_vita_meshes()
+@@ -1554,6 +1558,39 @@
+ 	if (view.vxx || view.vyy || view.vzz || view.ayys || view.ayyc != 1) return false;
+ 	const size_t words = m_regions.polygons.size() / 4;
+ 	const auto *data = reinterpret_cast<const float *>(m_poly_rom);
++#ifdef VR_NATIVE_MESH
++	// The exporter already supplied all the positions of this immutable
++	// object, including strip connectors. Reuse those exact extrema and
++	// depth writers instead of decoding the whole strip on its first draw.
++	if (const auto *model=vita_meshes_ready ? vita_rom_model(polygon,0) : nullptr; model && model->bounded) {
++		game::model_bounds bounds;
++		for (int axis=0;axis<3;++axis) {
++			const float lo=model->limits[axis],hi=model->limits[axis+3];
++			bounds.center[axis]=(lo+hi)*0.5f;
++			bounds.extent[axis]=(hi-lo)*0.5f;
++		}
++		if (!view.outside(bounds)) return false;
++		const auto *vertices=vita_model_vertices+model->vertices;
++		const auto *end=vita_model_draws+model->faces;
++		for (const auto *face=end+model->draw_count;face!=end;) {
++			--face;
++			const uint32_t flags=std::bit_cast<uint32_t>(data[polygon+6+10*face->source]);
++			const unsigned depth=(flags>>10)&3;
++			if (depth!=1 && depth!=2) continue;
++			const uint16_t corners[]={face->old1,face->old0,face->first,face->second};
++			point_t p[4]{};
++			for (int i=0;i<4;++i) {
++				const float *v=data+polygon+vertices[corners[i]];
++				p[i].x=v[0]; p[i].y=v[1]; p[i].z=v[2];
++				view.transform_point(&p[i]);
++			}
++			if (!(flags&0x4000) && view_determinant(&p[0],&p[1],&p[2])>0) continue;
++			old_z=depth==1 ? min4f(p[0].z,p[1].z,p[2].z,p[3].z) : max4f(p[0].z,p[1].z,p[2].z,p[3].z);
++			break;
++		}
++		return true;
++	}
++#endif
+ 	auto [it, fresh] = m_track_meshes.try_emplace(polygon);
+ 	auto &mesh = it->second;
+ 	if (fresh && polygon < words && words - polygon >= 6) {
+@@ -1623,6 +1660,23 @@
+ #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
+ 	auto *counts = m_probing ? nullptr : benchmark_geometry;
+ 	if (counts) ++counts->objects;
++#endif
++#if defined(__vita__) && defined(VR_NATIVE_MESH)
++	// Sample each submitted object's total once. The five grid records come
++	// from the original pit crew matrix writer (FF85D8, record register R25).
++	auto *grid = vita_draw.requested && m_ram_b[0x1138]==0x12 ? &vita_draw.grid : nullptr;
++	const bool crew_member=owner>=0x404580 && owner<=0x404f80 && (owner-0x404580)%0x280==0;
++	struct sample_object {
++		drawing_sample::grid_geometry *grid;
++		bool crew;
++		uint64_t start;
++		~sample_object() {
++			if (!grid) return;
++			const uint64_t elapsed=model1::trace_ns()-start;
++			grid->models_ns+=elapsed; ++grid->models;
++			if (crew) { grid->crew_ns+=elapsed; ++grid->crew; }
++		}
++	} object_sample{grid,crew_member,grid ? trace_ns() : 0};
+ #endif
+ 	const uint32_t object_texture = tex_adr, object_polygon = poly_adr, object_size = size;
+ 	auto invalid = [&](const char *reason, uint32_t polygon) {
+@@ -1893,6 +1947,9 @@
+ 		m_pointpt += count - 2;
+ 		program = vita_model_draws + rom_model->faces;
+ 		const auto *offsets = vita_model_vertices + rom_model->vertices;
++#if defined(__vita__) && defined(__ARM_NEON)
++		const uint64_t vertex_start=grid ? trace_ns() : 0;
++#endif
+ 		unsigned first_vertex = 2;
+ #if defined(__vita__) && defined(__ARM_NEON)
+ 		if (rom_model->bounded)
+@@ -1912,6 +1969,13 @@
+ 			p.mesh_projected = false;
+ 			p.mesh_clip = 0xff;
+ 		}
++#if defined(__vita__) && defined(__ARM_NEON)
++		if (grid) {
++			grid->vertices_ns+=trace_ns()-vertex_start;
++			grid->vertices+=count-2;
++			grid->packed+=first_vertex-2;
++		}
++#endif
+ 	}
+ 	auto place = [&](const float *coords, unsigned vertex, unsigned distance, bool safe_vertex) {
+ 		point_t *p;
+--- a/src/machine/model1_interp.cpp
++++ b/src/machine/model1_interp.cpp
+@@ -1686,7 +1686,9 @@
+ 	for (int it = 0; it < 20; it++) {
+ 		const float d = glm::determinant(m);
+ 		if (std::fabs(d) < 1e-12f) break;
+-		m = 0.5f * (m + glm::transpose(glm::inverse(m)));
++		const glm::mat3 next = 0.5f * (m + glm::transpose(glm::inverse(m)));
++		if (std::memcmp(&next, &m, sizeof m) == 0) return next;
++		m = next;
+ 	}
+ 	return m;
+ }
+@@ -2199,6 +2201,11 @@
+ // car the camera follows staying put. The camera's filtered turn is applied to the cars, with the
+ // eased follow weight; a camera_cut isn't blended.
+ struct model1::record_views {
++	struct world_pose {
++		std::array<float,12> from{}, to{};
++		bool active=false, turns=false;
++	};
++	std::vector<world_pose> world;
+ 	uint64_t older = 0;
+ 	std::vector<int> match;
+ 	std::vector<glm::mat4> view;
+@@ -2326,6 +2333,19 @@
+ 		if (!y.previous_views || y.previous_views->older != x.id || !x.id) {
+ 			auto result = std::make_shared<record_views>();
+ 			older_views(x,y,result->match,result->view,result->known);
++			result->world.resize(y.slots.size());
++			const auto x_inverse=glm::affineInverse(camera(x));
++			const auto y_inverse=glm::affineInverse(camera(y));
++			for (size_t i=0;i<y.slots.size();++i) {
++				const auto &slot=y.slots[i];
++				if (!result->known[i] || slot.polys.empty() || overlay(slot)) continue;
++				auto &pose=result->world[i];
++				pose.active=(slot.owner==1 && result->match[i]<0) || (slot.owner>=2 && !slot.camera_follow);
++				if (!pose.active) continue;
++				from_mat(x_inverse * result->view[i],pose.from.data());
++				from_mat(y_inverse * to_mat(slot.mat),pose.to.data());
++				pose.turns=swung(pose.from.data(),pose.to.data());
++			}
+ 			result->older = x.id;
+ 			y.previous_views = std::move(result);
+ 		}
+@@ -2370,8 +2390,8 @@
+ 		// kept in its place on screen) and animated scenery. Cars the camera follows and parts drawn
+ 		// without a record (the speed needle) stay put on screen; carried through the world, the
+ 		// two cameras' blend swayed them.
+-		const bool in_world = !overlay(sb) && ((sb.owner == 1 && match[i] < 0) || (sb.owner >= 2 && !sb.camera_follow));
+-		if (!in_world) {
++		const auto &pose=pair.world[i];
++		if (!pose.active) {
+ 			for (int k = 0; k < 12; k++) m_blend[i][k] = older_m[k] + (sb.mat[k] - older_m[k]) * u;
+ 			// leaving the older list at its last move's speed, when the two moves are near alike
+ 			if (has_prev && match[i] >= 0 && previous_pair->known[match[i]]) {
+@@ -2382,17 +2402,17 @@
+ 					for (int k = 0; k < 3; k++) m_blend[i][9 + k] += u * (1 - u) * (1 - u) * (was[k] - now[k]);
+ 			}
+ 		} else {
+-			float world_from[12], world_to[12], world_blend[12];
+-			const glm::mat4 world_from_mat = ia * from[i];
+-			const glm::mat4 world_to_mat = ib * to_mat(sb.mat);
+-			from_mat(world_from_mat, world_from);
+-			from_mat(world_to_mat, world_to);
++			const float *world_from=pose.from.data(), *world_to=pose.to.data();
++			float world_blend[12];
+ 			for (int k = 0; k < 12; k++) world_blend[k] = world_from[k] + (world_to[k] - world_from[k]) * u;
+-			if (swung(world_from, world_to)) turn_blend(world_from, world_to, u, world_blend);
++			if (pose.turns) turn_blend(world_from, world_to, u, world_blend);
+ 			// Keep the previous pair's velocity in world space, not across two camera frames.
+ 			if (has_prev && match[i] >= 0 && previous_pair->known[match[i]]) {
+-				const glm::mat4 previous_world = previous_inverse * previous_pair->view[match[i]];
+-				const glm::vec3 was = glm::vec3(world_from_mat[3]) - glm::vec3(previous_world[3]);
++				const auto &previous=previous_pair->world[match[i]];
++				const glm::vec3 previous_position=previous.active ?
++					glm::vec3(previous.from[9],previous.from[10],previous.from[11]) :
++					glm::vec3((previous_inverse * previous_pair->view[match[i]])[3]);
++				const glm::vec3 was=glm::vec3(world_from[9],world_from[10],world_from[11])-previous_position;
+ 				const glm::vec3 now(world_to[9] - world_from[9], world_to[10] - world_from[10], world_to[11] - world_from[11]);
+ 				const glm::vec3 scaled_was = was * gap;
+ 				if (glm::length(scaled_was - now) <= 0.5f * std::max(glm::length(scaled_was), glm::length(now)) + 0.02f)
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -145,6 +145,10 @@
+ 		bool requested = false, overlapped = false;
+ 		uint64_t backdrop_ns = 0, wait_ns = 0;
+ 		uint64_t gpu_draw_ns = 0, gpu_record_ns = 0, cpu_replay_ns = 0;
++		struct grid_geometry {
++			uint64_t crew_ns=0, models_ns=0, vertices_ns=0;
++			unsigned crew=0, models=0, vertices=0, packed=0;
++		} grid;
+ 	} vita_draw;
+ 	uint64_t raster_us() const { return uint64_t(m_raster_ms * 1000); }
+ #endif

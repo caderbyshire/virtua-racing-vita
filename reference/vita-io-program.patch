@@ -1,0 +1,55 @@
+--- a/third_party/z80/z80.c
++++ b/third_party/z80/z80.c
+@@ -1770,4 +1770,8 @@
+   }
+ }
+ 
++#ifdef VR_NATIVE_IO
++#include "vr-io.inc"
++#endif
++
+ #undef GET_BIT
+--- a/src/machine/model1io.h
++++ b/src/machine/model1io.h
+@@ -57,6 +57,7 @@
+ 	void mem_w(uint16_t a, uint8_t v);
+ 
+ private:
++	bool m_native_io = false;
+ 	std::vector<uint8_t> m_rom;
+ 	uint8_t m_ram[0x2000]{};
+ 	uint8_t *m_dpram;
+--- a/src/machine/model1io.cpp
++++ b/src/machine/model1io.cpp
+@@ -1,4 +1,8 @@
+ #include "model1io.h"
++#ifdef VR_NATIVE_IO
++extern "C" int vr_io_matches(const uint8_t *);
++extern "C" void vr_io_step(z80 *);
++#endif
+ 
+ namespace {
+ uint8_t z_read(void *u, uint16_t a) { return static_cast<model1io *>(u)->mem_r(a); }
+@@ -14,6 +18,9 @@
+ model1io::model1io(const std::vector<uint8_t> &rom, uint8_t *dpram) : m_rom(rom), m_dpram(dpram)
+ {
+ 	m_rom.resize(0x10000, 0xff);
++#ifdef VR_NATIVE_IO
++	m_native_io = vr_io_matches(m_rom.data());
++#endif
+ 	std::fill(std::begin(eeprom), std::end(eeprom), 0xffff);   // MAME's default: all 1s
+ }
+ 
+@@ -108,7 +115,11 @@
+ 	unsigned long start = m_cpu.cyc;
+ 	while (double(m_cpu.cyc - start) < target) {
+ 		m_time = m_cpu.cyc;
+-		z80_step(&m_cpu);
++#ifdef VR_NATIVE_IO
++		if (m_native_io) vr_io_step(&m_cpu);
++		else
++#endif
++			z80_step(&m_cpu);
+ 	}
+ 	m_carry = target - double(m_cpu.cyc - start);
+ 	m_time = m_cpu.cyc;

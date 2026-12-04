@@ -1,0 +1,93 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -559,7 +559,11 @@
+ 		std::array<float, 2> value{};
+ 		bool uniform = true;
+ 	};
++	struct record_views;
++	uint64_t next_display_list_id = 0;
+ 	struct logic_frame {
++		uint64_t id = 0;
++		mutable std::shared_ptr<const record_views> previous_views;
+ 		std::vector<uint16_t> list;                  // the display list as the game left it
+ 		int frame = 0;
+ 		uint16_t hscr = 0, vscr = 0;                 // the sky map's scroll
+--- a/src/machine/model1_interp.cpp
++++ b/src/machine/model1_interp.cpp
+@@ -504,6 +504,7 @@
+ 		logic_frame lf;
+ 		lf.list.assign(shown, shown + 0x8000);
+ 		lf.frame = int(m_frame);
++		lf.id = ++next_display_list_id;
+ 		lf.hscr = m_tiles.tile_r(0x5002);
+ 		lf.vscr = m_tiles.tile_r(0x5006);
+ 		index_objects(lf);
+@@ -2197,6 +2198,13 @@
+ // The rest (cars, parts of no record such as the speed needle, overlays) is blended on screen, a
+ // car the camera follows staying put. The camera's filtered turn is applied to the cars, with the
+ // eased follow weight; a camera_cut isn't blended.
++struct model1::record_views {
++	uint64_t older = 0;
++	std::vector<int> match;
++	std::vector<glm::mat4> view;
++	std::vector<char> known;
++};
++
+ void model1::blend_by_records(const logic_frame &a, const logic_frame &b, double alpha)
+ {
+ 	auto to_mat = camera_matrix;
+@@ -2312,16 +2320,27 @@
+ 			for (size_t i : ys) if (match[i] < 0 && !overlay(y.slots[i])) { view[i] = cx * back * iy * to_mat(y.slots[i].mat); known[i] = 1; }
+ 		}
+ 	};
+-	std::vector<int> match, match_prev;
+-	std::vector<glm::mat4> from, prev;
+-	std::vector<char> known, known_prev;
+-	older_views(a, b, match, from, known);
++	// Matching the draw records depends only on the two captured lists. The
++	// same pair supplies several screen refreshes and then the motion history.
++	const auto paired = [&](const logic_frame &x,const logic_frame &y) -> const record_views & {
++		if (!y.previous_views || y.previous_views->older != x.id || !x.id) {
++			auto result = std::make_shared<record_views>();
++			older_views(x,y,result->match,result->view,result->known);
++			result->older = x.id;
++			y.previous_views = std::move(result);
++		}
++		return *y.previous_views;
++	};
++	const auto &pair = paired(a,b);
++	const auto &match = pair.match;
++	const auto &from = pair.view;
++	const auto &known = pair.known;
+ 	// the list before the older one, a game frame before it: the moves into the older list
+ 	const logic_frame &p = m_logic_prev;
+ 	const float u = float(alpha);
+ 	const bool has_prev = u <= 1 && &a == &m_logic[0] && p.has_camera && !p.list.empty()
+ 		&& p.frame < a.frame && a.frame - p.frame <= 2 * (b.frame - a.frame);
+-	if (has_prev) older_views(p, a, match_prev, prev, known_prev);
++	const record_views *previous_pair = has_prev ? &paired(p,a) : nullptr;
+ 	const float gap = float(b.frame - a.frame) / float(std::max(a.frame - p.frame, 1));
+ 	const size_t nb = b.slots.size();
+ 	const float camera_t = std::clamp(u, 0.0f, 1.0f);
+@@ -2355,8 +2374,8 @@
+ 		if (!in_world) {
+ 			for (int k = 0; k < 12; k++) m_blend[i][k] = older_m[k] + (sb.mat[k] - older_m[k]) * u;
+ 			// leaving the older list at its last move's speed, when the two moves are near alike
+-			if (has_prev && match[i] >= 0 && known_prev[match[i]]) {
+-				glm::vec3 was = glm::vec3(from[i][3]) - glm::vec3(prev[match[i]][3]);
++			if (has_prev && match[i] >= 0 && previous_pair->known[match[i]]) {
++				glm::vec3 was = glm::vec3(from[i][3]) - glm::vec3(previous_pair->view[match[i]][3]);
+ 				const glm::vec3 now(sb.mat[9] - older_m[9], sb.mat[10] - older_m[10], sb.mat[11] - older_m[11]);
+ 				was *= gap;
+ 				if (glm::length(was - now) <= 0.5f * std::max(glm::length(was), glm::length(now)) + 0.02f)
+@@ -2371,8 +2390,8 @@
+ 			for (int k = 0; k < 12; k++) world_blend[k] = world_from[k] + (world_to[k] - world_from[k]) * u;
+ 			if (swung(world_from, world_to)) turn_blend(world_from, world_to, u, world_blend);
+ 			// Keep the previous pair's velocity in world space, not across two camera frames.
+-			if (has_prev && match[i] >= 0 && known_prev[match[i]]) {
+-				const glm::mat4 previous_world = previous_inverse * prev[match[i]];
++			if (has_prev && match[i] >= 0 && previous_pair->known[match[i]]) {
++				const glm::mat4 previous_world = previous_inverse * previous_pair->view[match[i]];
+ 				const glm::vec3 was = glm::vec3(world_from_mat[3]) - glm::vec3(previous_world[3]);
+ 				const glm::vec3 now(world_to[9] - world_from[9], world_to[10] - world_from[10], world_to[11] - world_from[11]);
+ 				const glm::vec3 scaled_was = was * gap;

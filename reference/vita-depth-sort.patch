@@ -1,0 +1,75 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -146,7 +146,8 @@
+ 
+ #if defined(__vita__) || defined(VR_VITA_BACKGROUND)
+ 	struct drawing_sample {
+-		bool requested = false, overlapped = false;
++		bool requested = false, overlapped = false, time_sort = false;
++		uint64_t sort_ns = 0;
+ 		uint64_t backdrop_ns = 0, wait_ns = 0;
+ 		uint64_t gpu_draw_ns = 0, gpu_record_ns = 0, cpu_replay_ns = 0;
+ 		struct grid_geometry {
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -7,6 +7,9 @@
+ #include "parallel.h"
+ #include <array>
+ #include <bit>
++#ifdef __vita__
++#include "vita_depth_sort.h"
++#endif
+ #include <cstdio>
+ #include <cstdlib>
+ #if defined(__vita__) && defined(__ARM_NEON)
+@@ -801,16 +804,19 @@
+ {
+ 	android_frame_trace trace("M1 3D sort");
+ 	const int count = m_quadpt - m_quadbase;
+-	bool finite = true;
+-	for (int i = 0; i < count; i++)
+-	{
+-		m_quadind[i] = &m_quadbase[i];
+-		finite = finite && std::isfinite(m_quadbase[i].z);
+-	}
+-	if (count < 256 || !finite) {
+-		std::sort(m_quadind.get(), m_quadind.get() + count, [](const quad_t *a, const quad_t *b) {
+-			return a->compare(b) < 0;
++	const auto compare_depths = [&] {
++		for (int i=0;i<count;++i) m_quadind[i]=&m_quadbase[i];
++		std::sort(m_quadind.get(), m_quadind.get()+count, [](const quad_t *a,const quad_t *b) {
++			return a->compare(b)<0;
+ 		});
++	};
++	if (count<256) { compare_depths(); return; }
++#ifdef __vita__
++	if (!vita_depth_sort::order(m_quadbase,m_quadind.get(),static_cast<unsigned>(count),m_quadsort[0],m_quadsort[1]))
++		compare_depths();
++#else
++	if (!std::all_of(m_quadbase,m_quadbase+count,[](const quad_t &q) { return std::isfinite(q.z); })) {
++		compare_depths();
+ 		return;
+ 	}
+ 	// Stable depth passes retain the original address order for equal depths.
+@@ -850,6 +856,7 @@
+ 		std::swap(from, to);
+ 	}
+ 	for (int i = 0; i < count; i++) m_quadind[i] = &m_quadbase[from[i].index & 0x7fffffffu];
++#endif
+ }
+ 
+ void model1::unsort_quads() const
+@@ -2835,7 +2842,13 @@
+ 	if (m_quadpt != m_quadbase)
+ 	{
+ 		M1_LOG(LOG_TGP, "VIDEO: sort&draw\n");
++#ifdef __vita__
++		const uint64_t sort_start=vita_draw.time_sort ? trace_ns() : 0;
++#endif
+ 		sort_quads();
++#ifdef __vita__
++		if (sort_start) vita_draw.sort_ns+=trace_ns()-sort_start;
++#endif
+ #if defined(__vita__) || defined(VR_VITA_PROJECTION_QUEUE)
+ 		m_projections.finish();
+ #endif

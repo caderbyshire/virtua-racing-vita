@@ -1,0 +1,113 @@
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -2063,7 +2063,7 @@
+ 
+ 	// The native program contains only drawable faces in the arcade's exact
+ 	// order. Partial submissions and mutable polygon RAM use the strip reader.
+-	const auto draw_faces = [&]<bool prepared>() {
++	const auto draw_faces = [&]<bool prepared, bool inside=false>() {
+ 	const uint32_t iterations =
+ #ifdef VR_NATIVE_MESH
+ 		prepared ? rom_model->draw_count :
+@@ -2182,7 +2182,7 @@
+ 
+ 		quad_t cquad;
+ 		// Original cabinet lists sort the spinning SEGA logo at its submitted depth.
+-		cquad.foreground = foreground && !(m_original_cabinet && !m_view->hd_raster && !m_ext);
++		cquad.foreground = !inside && foreground && !(m_original_cabinet && !m_view->hd_raster && !m_ext);
+ 		int appearance = 0;
+ 		int clip_level = 0;
+ 		unsigned clip_out = 0;
+@@ -2229,9 +2229,9 @@
+ 				goto next;
+ 		}
+ 		// Preserve the sort-depth update above even when no pixels can survive clipping.
+-		if (clipped_object) goto next;
++		if (!inside && clipped_object) goto next;
+ #ifdef VR_NATIVE_MESH
+-		if ((prepared || indexed) && !mesh_clip_mask) clip_level = 4;
++		if (inside || ((prepared || indexed) && !mesh_clip_mask)) clip_level = 4;
+ 		else if (prepared || indexed) {
+ 			const auto clip_code = [&](point_t *p) -> unsigned {
+ 				if (p->mesh_clip == 0xff) {
+@@ -2277,10 +2277,10 @@
+ 		}
+ 		if (prepared && clip_out == 15 && early_face_rejection && !open && !colours &&
+ 			!effect.polygon && !effect.material && !effect.colour) goto next;
+-		if (colours && size_t(i) < colours->size() && (*colours)[i] != UINT32_MAX)
++		if (!inside && colours && size_t(i) < colours->size() && (*colours)[i] != UINT32_MAX)
+ 			cquad.col = (*colours)[i];
+ 		else {
+-			if (effect.polygon) {
++			if (!inside && effect.polygon) {
+ 				appearance = effect.polygon(i);
+ 				if (appearance < 0) goto next;
+ 			}
+@@ -2293,7 +2293,7 @@
+ 			}
+ 			uint16_t tex_data = m_tgp_ram[tex_adr - 0x40000];
+ 			if (unset_pen && tex_data == 0xffff) tex_data = uint16_t(0xfc00 | unset_pen);   // (see above; still unlit)
+-			if (effect.material) tex_data = effect.material(tex_data);
++			if (!inside && effect.material) tex_data = effect.material(tex_data);
+ 			// Unlit materials use full intensity; an interpolated face only needs its two endpoint shades.
+ 			int lumval = 255, lum_from = -1, lum_to = -1;
+ 			if (!(tex_data & 0x400)) {
+@@ -2371,7 +2371,7 @@
+ 				g = tmp;
+ 			}
+ 
+-			if (effect.colour) effect.colour(poly_adr, appearance, r, g, b);
++			if (!inside && effect.colour) effect.colour(poly_adr, appearance, r, g, b);
+ 			auto colour_of = [&](int lum) {
+ 				lum >>= 2; //there must be a luma translation table somewhere
+ 				if (lum > 0x3f)
+@@ -2405,7 +2405,7 @@
+ 				}
+ 			} else
+ 				cquad.col = colour_of(lumval);
+-			if (colours) {
++			if (!inside && colours) {
+ 				if (size_t(i) >= colours->size()) colours->resize(i + 1, UINT32_MAX);
+ 				(*colours)[i] = cquad.col;
+ 			}
+@@ -2417,13 +2417,13 @@
+ 			cquad.col = c;
+ 		}
+ 
+-		if (open) top_colours.push_back({ uint32_t(i), uint32_t(cquad.col) });
++		if (!inside && open) top_colours.push_back({ uint32_t(i), uint32_t(cquad.col) });
+ 		if (flags & 0x00002000)
+ 			cquad.col |= MOIRE;
+ 
+ 		// Early rejection only uses view-space coordinates. A skipped face can still
+ 		// supply either vertex to the next face, so carry projection state with each link.
+-		if (!queued_projection) {
++		if (!inside && !queued_projection) {
+ 			if (!old_p0_projected) project(old_p0);
+ 			if (!old_p1_projected) project(old_p1);
+ 			old_p0_projected = old_p1_projected = true;
+@@ -2441,8 +2441,8 @@
+ #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
+ 		const auto before_clip = m_quadpt;
+ #endif
+-		if (prepared && clip_level == 4) {
+-			require_geometry_space(0,1);
++		if (inside || (prepared && clip_level == 4)) {
++			if constexpr (!inside) require_geometry_space(0,1);
+ 			*m_quadpt++ = cquad;
+ 		} else fclip_push_quad(clip_level, cquad, clip_out);
+ #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
+@@ -2498,7 +2498,12 @@
+ #endif
+ 	};
+ #ifdef VR_NATIVE_MESH
+-	if (program) draw_faces.operator()<true>();
++	// Queued projection proves all vertices are inside the cabinet frustum and
++	// there are no per-face overrides. At most one quad can survive per command.
++	// Near the arena limit the regular loop checks each surviving face instead.
++	if (queued_projection && m_quaddb.get()+GEOMETRY_QUADS-m_quadpt >= rom_model->draw_count)
++		draw_faces.operator()<true,true>();
++	else if (program) draw_faces.operator()<true>();
+ 	else
+ #endif
+ 		draw_faces.operator()<false>();

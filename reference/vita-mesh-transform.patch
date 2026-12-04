@@ -1,0 +1,63 @@
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -9,6 +9,10 @@
+ #include <cstdlib>
+ #if defined(__vita__) && defined(__ARM_NEON)
+ #include <arm_neon.h>
++#ifdef VR_NATIVE_MESH
++#include "vita_mesh_transform.h"
++#include <cfenv>
++#endif
+ #endif
+ // license:BSD-3-Clause
+ // copyright-holders:Olivier Galibert
+@@ -1780,14 +1784,23 @@
+ 	struct lighting { int value, from, to; };
+ 	std::array<lighting, 32> shades;
+ 	uint32_t shade_valid = 0;
+-	auto place = [&](const float *coords, unsigned vertex, unsigned distance) {
++	#if defined(__vita__) && defined(__ARM_NEON)
++	const VitaMeshTransform mesh_transform(m_view->translation,m_view->vxx,m_view->vyy,m_view->vzz,
++		m_view->ayys,m_view->ayyc,indexed && std::fegetround()==FE_TONEAREST);
++#endif
++	auto place = [&](const float *coords, unsigned vertex, unsigned distance, bool safe_vertex) {
+ 		point_t *p;
+ 		if (distance && distance <= vertex) {
+ 			p = positions[(vertex - distance) & 31];
+ 		} else {
+ 			p = m_pointpt++;
+-			p->x = coords[0]; p->y = coords[1]; p->z = coords[2];
+-			m_view->transform_point(p);
++#if defined(__vita__) && defined(__ARM_NEON)
++			if (!mesh_transform.apply(coords,p->x,p->y,p->z,safe_vertex))
++#endif
++			{
++				p->x = coords[0]; p->y = coords[1]; p->z = coords[2];
++				m_view->transform_point(p);
++			}
+ 			p->mesh_projected = false;
+ 			p->mesh_clip = 0xff;
+ 		}
+@@ -1866,11 +1879,11 @@
+ 			const unsigned cursor = ref_start + i;
+ 			refs = mesh_refs[mesh_pages[cursor >> 7] * 128 + (cursor & 127)];
+ 			shade_valid &= ~(1u << (i & 31));
+-			p0 = place(poly_data + poly_adr + 4, 2*i, refs & 31);
++			p0 = place(poly_data + poly_adr + 4, 2*i, refs & 31, refs & 0x8000);
+ 			if (type == 2) {
+ 				p1 = positions[(2*i+1) & 31] = p0;
+ 			} else {
+-				p1 = place(poly_data + poly_adr + 7, 2*i+1, (refs >> 5) & 31);
++				p1 = place(poly_data + poly_adr + 7, 2*i+1, (refs >> 5) & 31, refs & 0x8000);
+ 			}
+ 		} else
+ #endif
+@@ -2011,7 +2024,7 @@
+ 					if (clip_out == 15) goto next;
+ 				}
+ #ifdef VR_NATIVE_MESH
+-				const unsigned distance = refs >> 10;
++				const unsigned distance = (refs >> 10) & 31;
+ 				const unsigned previous = (unsigned(i) - distance) & 31;
+ 				if (distance && distance <= unsigned(i) && (shade_valid & (1u << previous))) {
+ 					const auto &cached = shades[previous];

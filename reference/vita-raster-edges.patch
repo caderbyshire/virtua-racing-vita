@@ -1,0 +1,97 @@
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -31,6 +31,12 @@
+ 	vita_meshes_ready = rom.size() == mesh_bytes && SDL_crc32(0, rom.data(), rom.size()) == mesh_crc;
+ 	return vita_meshes_ready;
+ }
++#endif
++
++#if defined(__vita__) || defined(VR_VITA_EDGE_SLOPES)
++#include "vita_edge_slope.h"
++#else
++static inline int32_t vita_edge_slope(int32_t dx_fixed, int32_t dy) { return dx_fixed / dy; }
+ #endif
+ 
+ #define LOG_TGP (1U << 1)
+@@ -225,13 +231,13 @@
+ 
+ void model1::draw_hline(bitmap_rgb32 &bitmap, int x1, int x2, int y, int color)
+ {
+-	if (t_sink) { t_sink->push_back({ t_sink_poly, y, x1, x2 }); return; }
++	if (!bitmap.width() && t_sink) { t_sink->push_back({ t_sink_poly, y, x1, x2 }); return; }
+ 	fill_solid_row(bitmap, x1, x2, y, color);
+ }
+ 
+ void model1::draw_hline_moired(bitmap_rgb32 &bitmap, int x1, int x2, int y, int color) const
+ {
+-	if (t_sink) { t_sink->push_back({ t_sink_poly, y, x1, x2 }); return; }
++	if (!bitmap.width() && t_sink) { t_sink->push_back({ t_sink_poly, y, x1, x2 }); return; }
+ 	uint32_t *const base = &bitmap.pix(y);
+ 	if (s_moire_blend) {
+ 		// The arcade's checkerboard shades a pixel once however many shadows overlap (they
+@@ -301,7 +307,9 @@
+ 
+ 	// The recording destination is fixed for the whole polygon. Resolving
+ 	// thread-local storage for every opaque span is costly on the Vita.
+-	auto *const sink = t_sink;
++	// record_quads uses an empty target when collecting GPU spans. A real
++	// bitmap needs no emulated thread-local lookup on the Vita.
++	auto *const sink = bitmap.width() ? nullptr : t_sink;
+ 	const uint32_t poly = sink ? t_sink_poly : 0;
+ 	while(y1 < y2)
+ 	{
+@@ -586,8 +594,8 @@
+ 			}
+ 			x1 = p[ps1].x;
+ 			x2 = p[ps2].x;
+-			sl1 = (x1 - p[ps1 - 1].x) / (cury - p[ps1 - 1].y);
+-			sl2 = (x2 - p[ps2 + 1].x) / (cury - p[ps2 + 1].y);
++			sl1 = vita_edge_slope(x1 - p[ps1 - 1].x, cury - p[ps1 - 1].y);
++			sl2 = vita_edge_slope(x2 - p[ps2 + 1].x, cury - p[ps2 + 1].y);
+ 		}
+ 		else if (p[ps1 - 1].y < p[ps2 + 1].y)
+ 		{
+@@ -603,7 +611,7 @@
+ 				ps1--;
+ 			}
+ 			x1 = p[ps1].x;
+-			sl1 = (x1 - p[ps1 - 1].x) / (cury - p[ps1 - 1].y);
++			sl1 = vita_edge_slope(x1 - p[ps1 - 1].x, cury - p[ps1 - 1].y);
+ 		}
+ 		else
+ 		{
+@@ -619,7 +627,7 @@
+ 				ps2++;
+ 			}
+ 			x2 = p[ps2].x;
+-			sl2 = (x2 - p[ps2 + 1].x) / (cury - p[ps2 + 1].y);
++			sl2 = vita_edge_slope(x2 - p[ps2 + 1].x, cury - p[ps2 + 1].y);
+ 		}
+ 	}
+ 	if(cury == limy)
+@@ -882,8 +890,10 @@
+ 			t_mark_y1 = 1 << 30; t_mark_y2 = -1;
+ 			s_cur_mshadow = false;
+ 			for (int i = 0; i < count; i++) {
+-				s_cur_quad = i;
+-				s_cur_mshadow = depth && model_shadow(*m_quadind[i]);
++				if (depth) {
++					s_cur_quad = i;
++					s_cur_mshadow = model_shadow(*m_quadind[i]);
++				}
+ 				fill_quad(bitmap, &v, *m_quadind[i]);
+ 			}
+ 			s_cur_mshadow = false;
+@@ -901,8 +911,10 @@
+ 	} merge_marks_{s_mark_y1, s_mark_y2};
+ 	for (int i = 0; i < count; i++)
+ 	{
+-		s_cur_quad = i;
+-		s_cur_mshadow = depth && model_shadow(*m_quadind[i]);
++		if (depth) {
++			s_cur_quad = i;
++			s_cur_mshadow = model_shadow(*m_quadind[i]);
++		}
+ 		uint32_t before = picking ? bitmap.pix(pick_y, pick_x) : 0;
+ 		fill_quad(bitmap, view, *m_quadind[i]);
+ 		if (picking && bitmap.pix(pick_y, pick_x) != before) {

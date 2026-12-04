@@ -1,0 +1,121 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -1215,6 +1215,7 @@
+ 		int xc = 0, yc = 0, x1 = 0, y1 = 0, x2 = 0, y2 = 0;   // x1..y2: clip in render pixels
+ 		float lx1 = 0, lx2 = 0, ly1 = 0, ly2 = 0;             // the clip as the game set it
+ 		float scale = 1;                                      // render pixels per arcade pixel
++		bool cabinet_precision = false;
+ 		bool hd_raster = false;
+ #if defined(__vita__) || defined(VR_VITA_RASTER_BANDS)
+ 		int raster_first = 0, raster_after = INT32_MAX;
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -52,6 +52,7 @@
+ void model1::set_original_cabinet(bool enabled)
+ {
+ 	m_original_cabinet = enabled;
++	if (m_view) m_view->cabinet_precision = enabled;
+ 	// The reference V60 charges eight clock cycles per instruction. The
+ 	// multiplayer profile has its own instruction budget shared by all peers.
+ 	m_cpu_line_budget = enabled ? CYCLES_PER_LINE : CYCLES_PER_LINE * 8.0 / m_profile->cpu_cycles_per_instruction;
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -191,14 +191,16 @@
+ 
+ float model1::view_determinant(const point_t *p1, const point_t *p2, const point_t *p3) const
+ {
+-	double x1 = double(p2->x) - p1->x;
+-	double y1 = double(p2->y) - p1->y;
+-	double z1 = double(p2->z) - p1->z;
+-	double x2 = double(p3->x) - p1->x;
+-	double y2 = double(p3->y) - p1->y;
+-	double z2 = double(p3->z) - p1->z;
+-
+-	return p1->x * (y1 * z2 - y2 * z1) + p1->y * (z1 * x2 - z2 * x1) + p1->z * (x1 * y2 - x2 * y1);
++	// The 496-pixel cabinet uses single precision for facing and intersections.
++	// Wider views retain extra precision for distant, nearly coplanar geometry.
++	const auto determinant = [&]<class Real>() {
++		const Real x1 = Real(p2->x) - p1->x, x2 = Real(p3->x) - p1->x;
++		const Real y1 = Real(p2->y) - p1->y, y2 = Real(p3->y) - p1->y;
++		const Real z1 = Real(p2->z) - p1->z, z2 = Real(p3->z) - p1->z;
++		return p1->x * (y1*z2 - y2*z1) + p1->y * (z1*x2 - z2*x1) + p1->z * (x1*y2 - x2*y1);
++	};
++	if (m_original_cabinet && !m_view->hd_raster && !m_ext) return determinant.operator()<float>();
++	return float(determinant.operator()<double>());
+ }
+ 
+ void model1::view_t::project_point(point_t *p) const
+@@ -1057,15 +1059,24 @@
+ 	return p->y > (p->z * view->a_bottom);
+ }
+ 
++template<bool vertical,class View,class Point>
++static void clip_view_plane(View *view,Point *out,const Point *a,const Point *b,float slope)
++{
++	const auto intersect = [&]<class Real>() {
++		const Real u = vertical ? a->y : a->x, v = vertical ? b->y : b->x;
++		const Real t = (Real(b->z)*slope-v) / ((Real(b->z)-a->z)*slope-(v-u));
++		out->x = a->x*t + b->x*(1-t);
++		out->y = a->y*t + b->y*(1-t);
++		out->z = a->z*t + b->z*(1-t);
++	};
++	if (view->cabinet_precision && !view->hd_raster && !view->ext) intersect.template operator()<float>();
++	else intersect.template operator()<double>();
++	view->project_point(out);
++}
++
+ void model1::fclip_clip_bottom(view_t *view, point_t *pt, point_t *p1, point_t *p2)
+ {
+-	// Horizon-sized faces can cancel large coordinates at the viewport; interpolate in double.
+-	double t = (double(p2->z) * view->a_bottom-p2->y) /
+-		((double(p2->z) - p1->z) * view->a_bottom - (double(p2->y) - p1->y));
+-	pt->x = p1->x * t + p2->x * (1 - t);
+-	pt->y = p1->y * t + p2->y * (1 - t);
+-	pt->z = p1->z * t + p2->z * (1 - t);
+-	view->project_point(pt);
++	clip_view_plane<true>(view,pt,p1,p2,view->a_bottom);
+ }
+ 
+ bool model1::fclip_isc_top(view_t *view, point_t *p)
+@@ -1075,12 +1086,7 @@
+ 
+ void model1::fclip_clip_top(view_t *view, point_t *pt, point_t *p1, point_t *p2)
+ {
+-	double t = (double(p2->z) * view->a_top - p2->y) /
+-		((double(p2->z) - p1->z) * view->a_top - (double(p2->y) - p1->y));
+-	pt->x = p1->x * t + p2->x * (1 - t);
+-	pt->y = p1->y * t + p2->y * (1 - t);
+-	pt->z = p1->z * t + p2->z * (1 - t);
+-	view->project_point(pt);
++	clip_view_plane<true>(view,pt,p1,p2,view->a_top);
+ }
+ 
+ bool model1::fclip_isc_left(view_t *view, point_t *p)
+@@ -1090,12 +1096,7 @@
+ 
+ void model1::fclip_clip_left(view_t *view, point_t *pt, point_t *p1, point_t *p2)
+ {
+-	double t = (double(p2->z) * view->a_left - p2->x) /
+-		((double(p2->z) - p1->z) * view->a_left - (double(p2->x) - p1->x));
+-	pt->x = p1->x * t + p2->x * (1 - t);
+-	pt->y = p1->y * t + p2->y * (1 - t);
+-	pt->z = p1->z * t + p2->z * (1 - t);
+-	view->project_point(pt);
++	clip_view_plane<false>(view,pt,p1,p2,view->a_left);
+ }
+ 
+ bool model1::fclip_isc_right(view_t *view, point_t *p)
+@@ -1105,12 +1106,7 @@
+ 
+ void model1::fclip_clip_right(view_t *view, point_t *pt, point_t *p1, point_t *p2)
+ {
+-	double t = (double(p2->z) * view->a_right - p2->x) /
+-		((double(p2->z) - p1->z) * view->a_right - (double(p2->x) - p1->x));
+-	pt->x = p1->x * t + p2->x * (1 - t);
+-	pt->y = p1->y * t + p2->y * (1 - t);
+-	pt->z = p1->z * t + p2->z * (1 - t);
+-	view->project_point(pt);
++	clip_view_plane<false>(view,pt,p1,p2,view->a_right);
+ }
+ 
+ void model1::fclip_push_quad_next(int level, quad_t& q, point_t *p1, point_t *p2, point_t *p3, point_t *p4)

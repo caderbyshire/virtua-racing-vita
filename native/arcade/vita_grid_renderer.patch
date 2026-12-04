@@ -1,0 +1,633 @@
+--- a/model1_video.cpp
++++ b/model1_video.cpp
+@@ -76,6 +76,7 @@
+ // Model 1 geometrizer TGP and rasterizer simulation
+ enum { FRAC_SHIFT = 16 };
+ enum { MOIRE = 0x01000000 };
++#include "vita_grid_workers.h"
+ constexpr uint32_t MOIRE_MARK = 0x01000000;   // in a drawn pixel's unused top byte: already shaded
+ #ifdef __vita__
+ // Big Forest's pre-race scene has a much higher vertex count than attract mode.
+@@ -928,6 +929,10 @@
+ // The CPU's drawing of the list (m_quadind's first `count`) within the view's clip
+ void model1::raster_quads(bitmap_rgb32 &bitmap, view_t *view, int count)
+ {
++#ifdef VR_LAN_FRAME_PROFILE
++    if (vr_link_sample && count>0)
++        vr_link_sample->raster_view(view->x1,view->y1,view->x2,view->y2,unsigned(count));
++#endif
+ 	// debug: M1_PICK=x,y,frame prints every polygon that writes that pixel on that frame
+ 	static int pick_x = -1, pick_y = -1, pick_f = -1;
+ 	static const char *pick_env = getenv("M1_PICK");
+@@ -959,37 +964,38 @@
+ 	// Above 1x: the rows in bands, a thread each, every band drawing all the polygons in order
+ 	// within its rows: the same picture, several times faster. (Picking prints, so stays serial.)
+ 	static const bool serial = getenv("M1_SERIAL_POLYS") != nullptr;   // testing: the one-thread path
+-#if defined(__vita__) || defined(VR_VITA_RASTER_BANDS)
+-	// The cabinet viewport determines the last span and the wireframe endpoints.
+-	// Split only the pixel writes. Each lane visits its polygons in original order.
+-	if (!s_hd_raster && !s_moire_blend && !picking && !serial && !m_gameplay.wireframe &&
+-		!m_backdrop_pending && bitmap.width()==496 && count>=96 && view->y2-view->y1>=96) {
+-		const int split=view->y1+(view->y2-view->y1+1)*5/8;
+-		for (auto &list : m_cabinet_bands) list.clear();
+-		for (int i=0;i<count;++i) {
+-			const quad_t *q=m_quadind[i];
+-			const int a=q->p[0]->s.y,b=q->p[1]->s.y,c=q->p[2]->s.y,d=q->p[3]->s.y;
+-			if (std::min({a,b,c,d})<split) m_cabinet_bands[0].push_back(q);
+-			if (std::max({a,b,c,d})>=split) m_cabinet_bands[1].push_back(q);
+-		}
+-		if (!m_cabinet_bands[0].empty() && !m_cabinet_bands[1].empty()) {
+-			auto paint=[&](unsigned lane, view_t &v) {
+-				for (const quad_t *q : m_cabinet_bands[lane]) fill_quad(bitmap,&v,*q);
+-			};
+-			view_t lower=*view;
+-			lower.raster_first=split;
+-			auto paint_lower=[&] { paint(1,lower); };
+-			if (m_backdrop.start(paint_lower)) {
+-				const int saved=view->raster_after;
+-				view->raster_after=split;
+-				paint(0,*view);
+-				view->raster_after=saved;
+-				m_backdrop.wait();
+-				return;
+-			}
+-		}
+-	}
++
++    if (count>0 && bitmap.width()==496 && bitmap.height()==384 && !s_hd_raster &&
++        !s_moire_blend && !serial && !picking && !m_gameplay.wireframe) {
++        auto paint=[&](unsigned lane) {
++            constexpr int boundaries[]={0,168,224,384};
++            const int first=boundaries[lane], after=boundaries[lane+1];
++            if (view->y2<first || view->y1>=after) return;
++            // The cabinet filler reads only these viewport coordinates.
++            // Persistent scratch avoids copying the entire light table per band.
++            static thread_local view_t band;
++            band.x1=view->x1; band.x2=view->x2;
++            band.y1=view->y1; band.y2=view->y2;
++#ifdef __vita__
++            band.raster_first=std::max(first,view->raster_first);
++            band.raster_after=std::min(after,view->raster_after);
++#else
++            const int saved_first=t_band_y1, saved_last=t_band_y2;
++            t_band_y1=first; t_band_y2=after-1;
+ #endif
++            for (int i=0; i<count; ++i) {
++                const auto &q=*m_quadind[i];
++                const int a=q.p[0]->s.y, b=q.p[1]->s.y, c=q.p[2]->s.y, d=q.p[3]->s.y;
++                if (std::max({a,b,c,d})<first || std::min({a,b,c,d})>=after) continue;
++                fill_quad(bitmap,&band,q);
++            }
++#ifndef __vita__
++            t_band_y1=saved_first; t_band_y2=saved_last;
++#endif
++        };
++        if (model_colours.raster_bands(paint)) return;
++    }
++
+ 	if (s_hd_raster && !picking && !serial && count > 0 && view->y2 >= view->y1) {
+ 		const rectangle full(view->x1, view->x2, view->y1, view->y2);
+ 		const view_t vbase = *view;
+@@ -1664,8 +1670,20 @@
+ // the preceding object so the z~40k wall occludes them (real-hardware
+ // capture); resetting per object made them sort at z=0 (nearest) and paint
+ // through the wall.
++#ifdef VR_ENHANCED_GXM
++extern bool vr_enhanced_measure;
++extern uint64_t vr_enhanced_model_ns;
++struct VitaModelTimer {
++    uint64_t start=vr_enhanced_measure ? SDL_GetTicksNS() : 0;
++    ~VitaModelTimer() { if (start) vr_enhanced_model_ns+=SDL_GetTicksNS()-start; }
++};
++#endif
+ void model1::push_object(uint32_t tex_adr, uint32_t poly_adr, uint32_t size, float &old_z, uint32_t owner, const game::model_bounds *bounds, bool rear, bool static_track)
+ {
++#ifdef VR_ENHANCED_GXM
++    VitaModelTimer model_timer;
++#endif
++
+ #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
+ 	auto *counts = m_probing ? nullptr : benchmark_geometry;
+ 	if (counts) ++counts->objects;
+@@ -1942,6 +1960,7 @@
+ 	// shared points together so clipping can continue allocating intersections.
+ 	unsigned mesh_clip_mask = 15;
+ 	point_t *model_points = nullptr;
++	bool group_prep=false;
+ 	const VitaModelFace *program = nullptr;
+ 	if (indexed && rom_model && object_texture>=0x40000 &&
+ 		rom_model->texture_increments < 0x100000-object_texture) {
+@@ -1959,6 +1978,10 @@
+ #if defined(__vita__) && defined(__ARM_NEON)
+ 		const uint64_t vertex_start=grid ? trace_ns() : 0;
+ #endif
++		group_prep=(m_ram_b[0x1138]==0x12 && mesh_clip_mask==0 && !bounds && !open && !colours &&
++		!effect.polygon && !effect.material && !effect.colour && m_original_cabinet &&
++		!m_view->hd_raster && !m_ext && rom_model->vertex_count>=8 && std::fegetround()==FE_TONEAREST) && rom_model->draw_count && m_quaddb.get()+GEOMETRY_QUADS-m_quadpt>=rom_model->draw_count;
++        if (!group_prep) {
+ 		unsigned first_vertex = 2;
+ #if defined(__vita__) && defined(__ARM_NEON)
+ 		if (rom_model->bounded)
+@@ -1985,6 +2008,7 @@
+ 			grid->packed+=first_vertex-2;
+ 		}
+ #endif
++        }
+ 	}
+ 	auto place = [&](const float *coords, unsigned vertex, unsigned distance, bool safe_vertex) {
+ 		point_t *p;
+@@ -2012,7 +2036,7 @@
+ 	const bool queued_projection=race_projection && program && mesh_clip_mask==0 && !bounds && !open && !colours &&
+ 		!effect.polygon && !effect.material && !effect.colour && m_original_cabinet &&
+ 		!m_view->hd_raster && !m_ext && rom_model->vertex_count>=8 && std::fegetround()==FE_TONEAREST;
+-	if (queued_projection) {
++	if (queued_projection && !group_prep) {
+ 		const auto &v=*m_view;
+ #ifdef __vita__
+ 		if (grid) grid->deferred+=rom_model->vertex_count;
+@@ -2070,13 +2094,17 @@
+ 
+ 	// The native program contains only drawable faces in the arcade's exact
+ 	// order. Partial submissions and mutable polygon RAM use the strip reader.
+-	const auto draw_faces = [&]<bool prepared, bool inside=false>() {
++	const auto draw_faces = [&]<bool prepared, bool inside=false, bool defer_colours=false>() {
++	quad_t *const colour_begin=m_quadpt;
+ 	const uint32_t iterations =
+ #ifdef VR_NATIVE_MESH
+ 		prepared ? rom_model->draw_count :
+ #endif
+ 		size;
+-	for (uint32_t instruction = 0; instruction < iterations; ++instruction)
++	if constexpr (defer_colours) {
++        m_quadpt+=iterations;
++        for (quad_t *q=colour_begin;q!=m_quadpt;++q) q->obj=0;
++    } else for (uint32_t instruction = 0; instruction < iterations; ++instruction)
+ 	{
+ 		int i = int(instruction);
+ #ifdef VR_NATIVE_MESH
+@@ -2098,11 +2126,11 @@
+ 			poly_data[poly_adr + 4], poly_data[poly_adr + 5], poly_data[poly_adr + 6],
+ 			poly_data[poly_adr + 7], poly_data[poly_adr + 8], poly_data[poly_adr + 9]);
+ #endif
+-		const uint32_t flags = prepared ? 0 : std::bit_cast<uint32_t>(poly_data[poly_adr]);
++		uint32_t flags = prepared ? 0 : std::bit_cast<uint32_t>(poly_data[poly_adr]);
+ 
+ 		int type = flags & 3;
+ #ifdef VR_NATIVE_MESH
+-		if constexpr (prepared) type = face->style & 3;
++        if constexpr (prepared) type=face->style&3;
+ #endif
+ 		if (!prepared && !type)
+ 			break;
+@@ -2133,14 +2161,14 @@
+ 			require_geometry_space(2, 0);
+ 		point_t *p0, *p1;
+ 		glm::vec3 vn{};
+-		if constexpr (!prepared) {
+-			vn = {poly_data[poly_adr + 1], poly_data[poly_adr + 2], poly_data[poly_adr + 3]};
+-			if (effect.normal) effect.normal(vn.x, vn.y, vn.z);
+-		}
+-#ifdef VR_NATIVE_MESH
+-		if constexpr (prepared) lightmode = face->light;
++        if constexpr (!prepared) {
++            vn={poly_data[poly_adr+1],poly_data[poly_adr+2],poly_data[poly_adr+3]};
++            if (effect.normal) effect.normal(vn.x,vn.y,vn.z);
++        }
++		#ifdef VR_NATIVE_MESH
++        if constexpr (prepared) lightmode=face->light;
+ #endif
+-		if (effect.lightmode >= 0) lightmode = effect.lightmode;
++        if (effect.lightmode >= 0) lightmode = effect.lightmode;
+ 
+ 		int link = (flags >> 8) & 3;
+ 
+@@ -2195,13 +2223,13 @@
+ 		}
+ #endif
+ 
+-#ifdef VR_NATIVE_MESH
+-		const bool two_sided = prepared ? bool(face->style & 16) : bool(flags & 0x4000);
+-		const unsigned sort_mode = prepared ? ((face->style >> 2) & 3) : ((flags >> 10) & 3);
+-		const bool moire = prepared ? bool(face->style & 32) : bool(flags & 0x2000);
++		#ifdef VR_NATIVE_MESH
++        const bool two_sided=prepared ? bool(face->style&16) : bool(flags&0x4000);
++        const unsigned sort_mode=prepared ? ((face->style>>2)&3) : ((flags>>10)&3);
++        const bool moire=prepared ? bool(face->style&32) : bool(flags&0x2000);
+ #else
+-		const bool two_sided = flags & 0x4000, moire = flags & 0x2000;
+-		const unsigned sort_mode = (flags >> 10) & 3;
++        const bool two_sided=flags&0x4000,moire=flags&0x2000;
++        const unsigned sort_mode=(flags>>10)&3;
+ #endif
+ 
+ 		quad_t cquad;
+@@ -2225,7 +2253,7 @@
+ 		if (!prepared && extra_check && eye_through(cquad)) { m_extra_crossed = true; extra_check = false; }
+ 		if (!prepared && m_probing) goto next;
+ 
+-		if (!two_sided && view_determinant(old_p1, old_p0, p0) > 0)
++		        if (!two_sided && view_determinant(old_p1, old_p0, p0) > 0)
+ 			goto next;
+ 
+ 		switch (sort_mode)
+@@ -2245,7 +2273,13 @@
+ 				break;
+ 		}
+ 
+-		if (!prepared && eye_from) {
++		if constexpr (defer_colours) {
++            // Culling, cabinet sort-depth updates and ordered emission stay here.
++            cquad.col=int(instruction);
++            *m_quadpt++=cquad;
++            continue;
++        }
++        if (!prepared && eye_from) {
+ 			float move = 0;
+ 			for (const point_t *p : cquad.p) if (p->passes_eye) move = std::max(move, p->eye_move);
+ 			if (move > 0 && std::max(glm::distance(glm::vec3(cquad.p[0]->x, cquad.p[0]->y, cquad.p[0]->z), glm::vec3(cquad.p[2]->x, cquad.p[2]->y, cquad.p[2]->z)),
+@@ -2338,10 +2372,9 @@
+ 				} else
+ #endif
+ 				{
+-					// Load the immutable face normal only when shading needs it.
+-					if constexpr (prepared) vn = {poly_data[poly_adr + 1], poly_data[poly_adr + 2], poly_data[poly_adr + 3]};
+-					const glm::vec3 vn_model = vn;
+-					auto lum_of = [&](glm::vec3 n, glm::vec3 light) {
++					if constexpr (prepared) vn={poly_data[poly_adr+1],poly_data[poly_adr+2],poly_data[poly_adr+3]};
++                    const glm::vec3 vn_model=vn;
++                    auto lum_of = [&](glm::vec3 n, glm::vec3 light) {
+ #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
+ 						if (benchmark_face_lighting) ++lighting_evaluations;
+ #endif
+@@ -2519,6 +2552,194 @@
+ 				break;
+ 		}
+ 	}
++
++    if constexpr (defer_colours) if (colour_begin!=m_quadpt) {
++        ModelColourRange &job=model_colours.reserve(iterations+rom_model->vertex_count);
++        job.first=colour_begin; job.last=m_quadpt;
++        auto &g=job.geo;
++        const auto &v=*m_view;
++        g.polygon=poly_data+first_face-6; g.offsets=vita_model_vertices+rom_model->vertices;
++        g.points=model_points; g.vertex_count=rom_model->vertex_count;
++#if defined(__vita__) && defined(__ARM_NEON)
++        g.packed_positions=rom_model->bounded ? vr_packed_model_positions+rom_model->positions : nullptr;
++#endif
++        std::copy_n(v.translation,12,g.matrix.begin());
++        g.vx=v.vxx; g.vy=v.vyy; g.vz=v.vzz; g.sine=v.ayys; g.cosine=v.ayyc;
++        g.xc=v.xc; g.yc=v.yc; g.zoomx=v.zoomx; g.zoomy=v.zoomy; g.viewx=v.viewx; g.viewy=v.viewy; g.scale=v.scale; g.ext=v.ext;
++        g.incoming_depth=old_z;
++        old_z=g.final_depth(program,iterations);
++        group_holes=true;
++        job.machine=this; job.program=program; job.polygon=poly_data + first_face;
++        job.texture=object_texture; job.lightmode=effect.lightmode; job.unset_pen=unset_pen;
++        job.alpha=m_alpha; job.fade=m_object_fade; job.light=m_view->light;
++        job.blend=blend_lighting; job.same_rotation=same_rotation; job.same_light=same_light;
++        job.blink=(m_screen->frame_number() & 1)!=0; job.control=face_fp_mode();
++        std::copy_n(m_view->translation,9,job.rotation.begin());
++        if (job.blend) {
++            std::copy_n(m_shade_from,9,job.from.begin());
++            std::copy_n(m_shade_to,9,job.to.begin());
++            job.light_from=m_shade_light[3]>0 ?
++                glm::vec3(m_shade_light[0],m_shade_light[1],m_shade_light[2]) : job.light;
++        }
++        job.shade=[](const ModelColourRange &job) {
++            auto &machine=*job.machine;
++            constexpr bool nearest_light=true;
++            const float *poly_data=job.polygon;
++            int unset_pen=job.unset_pen;
++            std::array<lighting,64> shades;
++            std::array<uint16_t,64> shade_keys{};
++            uint32_t shade_valid=0;
++            const auto rotate=[](const float *t,const glm::vec3 &v) {
++                return glm::vec3(glm::dot(v,glm::vec3(t[0],t[3],t[6])),
++                    glm::dot(v,glm::vec3(t[1],t[4],t[7])),glm::dot(v,glm::vec3(t[2],t[5],t[8])));
++            };
++#if defined(__vita__) && defined(__ARM_NEON)
++            const VitaMeshRotation current_rotation(job.rotation.data(),true);
++            const VitaMeshRotation normal_from(job.from.data(),job.blend), normal_to(job.to.data(),job.blend);
++#endif
++            const auto unit_normal = [&](const glm::vec3 &v) {
++#ifdef VR_NATIVE_MESH
++		const float squared = glm::dot(v,v);
++		float scale;
++		if (nearest_light && vita_light_scale(squared,scale)) return v * scale;
++		return v * glm::inversesqrt(squared);
++#else
++		return glm::normalize(v);
++#endif
++	};
++	
++            auto *end=job.geo.prepare(job.program,job.first,job.last);
++            for (auto *q=job.first;q!=end;++q) {
++                auto &cquad=*q;
++                const auto *face=job.program+cquad.col;
++                const unsigned i=face->source, refs=unsigned(face->shade & 0x8000);
++                const unsigned poly_adr=10*i, tex_adr=job.texture+face->texture;
++                const int lightmode=job.lightmode>=0 ? job.lightmode : face->light;
++                glm::vec3 vn;
++                uint16_t tex_data = machine.m_tgp_ram[tex_adr - 0x40000];
++			if (unset_pen && tex_data == 0xffff) tex_data = uint16_t(0xfc00 | unset_pen);   // (see above; still unlit)
++			
++			// Unlit materials use full intensity; an interpolated face only needs its two endpoint shades.
++			int lumval = 255, lum_from = -1, lum_to = -1;
++			if (!(tex_data & 0x400)) {
++				#ifdef VR_NATIVE_MESH
++				const unsigned distance = (refs >> 10) & 31;
++				const unsigned previous = (unsigned(i) - distance) & 31;
++				const unsigned normal_key = face ? face->shade & 0x7fff : 0;
++				const unsigned slot = normal_key ? normal_key & 63 : unsigned(i) & 31;
++				const bool hit = normal_key ? shade_keys[slot] == normal_key :
++					distance && distance <= unsigned(i) && (shade_valid & (1u << previous));
++				if (hit) {
++					const auto &cached = shades[normal_key ? slot : previous];
++					lumval = cached.value; lum_from = cached.from; lum_to = cached.to;
++				} else
++#endif
++				{
++					vn={poly_data[poly_adr+1],poly_data[poly_adr+2],poly_data[poly_adr+3]};
++                    const glm::vec3 vn_model=vn;
++                    auto lum_of = [&](glm::vec3 n, glm::vec3 light) {
++#if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
++						
++#endif
++						float dif = glm::dot(n, light);
++						float spec = machine.compute_specular(n, light, dif, lightmode);
++						float ln = machine.m_view->lightparams[lightmode].a + machine.m_view->lightparams[lightmode].d * std::max(0.0f, dif) + spec;
++						return int(255.0f * std::min(1.0f, ln));
++					};
++					if (job.blend) {
++						auto turned = [&](const float *t) {
++#if defined(__vita__) && defined(__ARM_NEON) && defined(VR_NATIVE_MESH)
++							glm::vec3 rotated;
++							const auto &rotation=t==job.from.data() ? normal_from : normal_to;
++							if (rotation.apply(poly_data+poly_adr+1,refs&0x8000,rotated.x,rotated.y,rotated.z))
++								return unit_normal(rotated);
++#endif
++							const glm::vec3 r1(t[0], t[3], t[6]), r2(t[1], t[4], t[7]), r3(t[2], t[5], t[8]);
++							return unit_normal(glm::vec3(glm::dot(vn_model, r1), glm::dot(vn_model, r2), glm::dot(vn_model, r3)));
++						};
++						const glm::vec3 light_from = job.light_from;
++						const glm::vec3 first_normal = turned(job.from.data());
++						lum_from = lum_of(first_normal, light_from);
++						if (lum_from >= 0) {
++							if (job.same_light || job.alpha == 0) lum_to = lum_from;
++							else lum_to = lum_of(job.same_rotation ? first_normal : turned(job.to.data()), job.light);
++						}
++					}
++					if (lum_from < 0) {
++#if defined(__vita__) && defined(__ARM_NEON) && defined(VR_NATIVE_MESH)
++						if (!current_rotation.apply(poly_data+poly_adr+1,refs&0x8000,vn.x,vn.y,vn.z))
++#endif
++							vn=rotate(job.rotation.data(),vn);
++						lumval = lum_of(unit_normal(vn), job.light);
++					}
++				}
++#ifdef VR_NATIVE_MESH
++				{
++					shades[slot] = {lumval, lum_from, lum_to};
++					if (normal_key) shade_keys[slot] = normal_key;
++					else shade_valid |= 1u << slot;
++				}
++#endif
++			}
++			int color = machine.m_paletteram16[0x1000 | (tex_data & 0x3ff)];
++			int r = (color >> 0x0) & 0x1f;
++			int g = (color >> 0x5) & 0x1f;
++			int b = (color >> 0xA) & 0x1f;
++			if (((tex_data >> 10) & 3) == 1 && job.blink)
++			{
++				// rotate b -> g -> r -> b
++				int tmp = b;
++				b = r;
++				r = g;
++				g = tmp;
++			}
++
++			
++			auto colour_of = [&](int lum) {
++				lum >>= 2; //there must be a luma translation table somewhere
++				if (lum > 0x3f)
++					lum = 0x3f;
++				else if (lum < 0)
++					lum = 0;
++
++				const int rr = (machine.m_color_xlat[(r << 8) | lum | 0x0] >> 3) & 0x1f;
++				const int gg = (machine.m_color_xlat[(g << 8) | lum | 0x2000] >> 3) & 0x1f;
++				const int bb = (machine.m_color_xlat[(b << 8) | lum | 0x4000] >> 3) & 0x1f;
++				return uint32_t(pal5bit(rr) << 16) | (pal5bit(gg) << 8) | (pal5bit(bb) << 0);
++			};
++			if (lum_from >= 0) {
++				const uint32_t c0 = colour_of(lum_from);
++				if ((lum_from >> 2) == (lum_to >> 2) || job.alpha == 0) {
++					cquad.col = c0;
++				} else {
++					const uint32_t c1 = colour_of(lum_to);
++					if (c0 == c1) cquad.col = c0;
++					else if (job.alpha == 0.5f) {
++						// Per-channel rounded average, identical to lround at the midpoint.
++						cquad.col = (c0 | c1) - (((c0 ^ c1) & 0xfefefe) >> 1);
++					} else {
++						uint32_t c = 0;
++						for (int sh = 0; sh <= 16; sh += 8) {
++							const float v0 = float((c0 >> sh) & 0xff), v1 = float((c1 >> sh) & 0xff);
++							c |= uint32_t(std::lround(v0 + (v1 - v0) * job.alpha)) << sh;
++						}
++						cquad.col = c;
++					}
++				}
++			} else
++				cquad.col = colour_of(lumval);
++			
++                if (job.fade<1) {
++                    uint32_t colour=cquad.col & ~0xffffffu;
++                    for (int sh=0;sh<=16;sh+=8)
++                        colour |= uint32_t(std::lround(float((cquad.col>>sh)&0xff)*job.fade))<<sh;
++                    cquad.col=colour;
++                }
++                if (face->style & 32) cquad.col|=MOIRE;
++            }
++        };
++        model_colours.publish();
++    }
+ #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
+ 	// Each completed face advances the ROM cursor even when it emits no geometry.
+ 	if (counts) counts->faces += (poly_adr - first_face) / 10;
+@@ -2529,7 +2750,10 @@
+ 	// there are no per-face overrides. At most one quad can survive per command.
+ 	// Near the arena limit the regular loop checks each surviving face instead.
+ 	if (queued_projection && m_quaddb.get()+GEOMETRY_QUADS-m_quadpt >= rom_model->draw_count)
+-		draw_faces.operator()<true,true>();
++		{
++            if (group_prep) draw_faces.operator()<true,true,true>();
++            else draw_faces.operator()<true,true>();
++        }
+ 	else if (program) draw_faces.operator()<true>();
+ 	else
+ #endif
+@@ -2850,6 +3074,18 @@
+ 
+ void model1::draw_objects(bitmap_rgb32 &bitmap, const rectangle &cliprect)
+ {
++	model_colours.finish(
++#ifdef VR_ENHANCED_GXM
++                vr_enhanced_measure ? &vr_enhanced_model_ns :
++#endif
++                (vita_draw.requested && m_ram_b[0x1138]==0x12 ? &vita_draw.grid.models_ns : nullptr));
++        if (group_holes) {
++            const bool sampled=vita_draw.requested && m_ram_b[0x1138]==0x12;
++            const auto before=sampled ? trace_ns() : 0;
++            auto *last=std::remove_if(m_quadbase,m_quadpt,[](const quad_t &q){return q.p[0]==nullptr;});
++            m_quadpt=last; group_holes=false;
++            if (sampled) vita_draw.grid.models_ns+=trace_ns()-before;
++        }
+ 	if (m_probing) {
+ 		m_quadpt = m_quadbase;
+ 		m_pointpt = m_pointbase;
+@@ -3103,7 +3339,7 @@
+ #if defined(__vita__) || defined(VR_VITA_PROJECTION_QUEUE)
+ 	struct finish_projections {
+ 		VitaProjectionQueue<point_t> &queue;
+-		~finish_projections() { queue.finish(); }
++		~finish_projections() { model_colours.finish(); queue.finish(); }
+ 	} drain_projections{m_projections};
+ #endif
+ 	android_frame_trace trace(m_probing ? nullptr : "M1 3D display list");
+@@ -3140,7 +3376,12 @@
+ 		for (;;) {
+ 			int type = readi(list_offset + 0);
+ 
+-			switch (type)
++			if ((type==4 && !m_replaying) || type==6 || type==7) model_colours.finish(
++#ifdef VR_ENHANCED_GXM
++                vr_enhanced_measure ? &vr_enhanced_model_ns :
++#endif
++                (vita_draw.requested && m_ram_b[0x1138]==0x12 ? &vita_draw.grid.models_ns : nullptr));
++            switch (type)
+ 			{
+ 			case 0:
+ 				list_offset += 2;
+@@ -3604,6 +3845,12 @@
+ 
+ // draw_quads in GPU mode: the list as it would be drawn, recorded (and kept, to be drawn by the CPU
+ // if the GPU can't)
++#ifdef VR_GXM_FUSED_MESH
++#include "vita_gpu.h"
++#endif
++#ifdef VR_ENHANCED_GXM
++extern bool vr_enhanced_recording;
++#endif
+ void model1::record_quads(view_t *view, int count)
+ {
+ 	android_frame_trace trace("M1 3D record");
+@@ -3620,6 +3867,18 @@
+ #endif
+ 	m_rec_batches.push_back({ view->x1, view->x2, view->y1, view->y2, m_rec_quads.size(), size_t(count) });
+ 	m_rec_quads.insert(m_rec_quads.end(), m_quadind.get(), m_quadind.get() + count);
++#ifdef VR_GXM_FUSED_MESH
++    if (vr_enhanced_recording) {
++        // next_batch retains these quads and points up to gpu3d_end, including for CPU fallback.
++        if (view->y1<=view->y2) {
++            if (s_hd_raster) m_rec_bad=true;
++            m_rec_y0=std::min(m_rec_y0,std::max(0,view->y1));
++            m_rec_y1=std::max(m_rec_y1,std::min(m_bitmap_rec_h-1,view->y2));
++        }
++        m_rec_ms+=(trace_ns()-t0)/1e6;
++        return;
++    }
++#endif
+ 	// Depth order visits quads and their points scattered across the picture's storage: fetch a
+ 	// quad ahead, and its points once its pointers are in.
+ 	constexpr int quad_ahead = 16, points_ahead = 8;
+@@ -3634,6 +3893,28 @@
+ 		if (m_rec_bad || view->y2 < view->y1) continue;
+ 		int color = q.col;
+ 		if (color < 0) color = -1 - color;
++#ifdef VR_ENHANCED_GXM
++        if (vr_enhanced_recording) {
++            if (s_hd_raster || (s_moire_blend && (color & MOIRE))) {
++                m_rec_bad=true;
++                continue;
++            }
++            gpu3d_poly poly{};
++            poly.cx0=view->x1; poly.cx1=view->x2;
++            poly.cy0=view->y1; poly.cy1=view->y2;
++            poly.colour=uint32_t(color)&0x00ffffff;
++            poly.flags=(color & MOIRE) ? G3_CHECKER : 0;
++            poly.batch=batch;
++            for (int k=0;k<4;++k) {
++                poly.x[k]=q.p[k]->s.x;
++                poly.y[k]=q.p[k]->s.y;
++            }
++            m_rec_y0=std::min(m_rec_y0,std::max(0,view->y1));
++            m_rec_y1=std::max(m_rec_y1,std::min(m_bitmap_rec_h-1,view->y2));
++            m_rec_polys.push_back(poly);
++            continue;
++        }
++#endif
+ 		// a wireframe line (two distinct vertices, as fill_quad tells): its pixels worked out here, as
+ 		// draw_wireframe_line plots them, each a span
+ 		{
+@@ -3773,7 +4054,11 @@
+ 	const uint64_t t0 = trace_ns();
+ 	bool ok = true;
+ 	double gms = 0;
+-	const bool verify = m_gpu3d_verify > 0 && !m_rec_bad && m_rec_polys.size() >= 200 && (m_g3.pictures % 60) == 0;
++	const bool verify =
++#ifdef VR_ENHANCED_GXM
++        !vr_enhanced_recording &&
++#endif
++        m_gpu3d_verify > 0 && !m_rec_bad && m_rec_polys.size() >= 200 && (m_g3.pictures % 60) == 0;
+ #ifdef VR_VITA_GXM
+ 	const bool measure = vita_draw.requested && !m_parts && m_ram_b[0x1138]==0x14 && !m_rec_bad && !m_rec_polys.empty();
+ #else
+@@ -3788,12 +4073,29 @@
+ 	// (but a picture checked against the CPU's, or Low's smoothing done by the CPU, which reads the
+ 	// 3D's pixels, as before; the host's GPU does it after: set_gpu_edge). A failure there: the
+ 	// usual way from now on.
+-	if (m_g3_target && m_parts && !check && !m_rec_bad && (!m_edge_aa || m_gpu_edge) && !m_rec_polys.empty()) {
+-		const int t = m_g3_next;
+-		const int submitted = int(m_rec_polys.size());
+-		if (m_gpu3d->make_targets(bitmap.width(), bitmap.height(), G3_TARGETS) &&
+-			m_gpu3d->take_target(m_rec_polys, m_rec_spans, size_t(m_rec_rows) * 2,
+-								 bitmap.width(), bitmap.height(), m_rec_y0, m_rec_y1, t)) {
++    int submitted=int(m_rec_polys.size());
++#ifdef VR_GXM_FUSED_MESH
++    if (vr_enhanced_recording)
++        for (const auto &batch:m_rec_batches)
++            if (batch.y1<=batch.y2) submitted+=int(batch.count);
++#endif
++    if (m_g3_target && m_parts && !check && !m_rec_bad && (!m_edge_aa || m_gpu_edge) && submitted) {
++        const int t=m_g3_next;
++        const auto take_target=[&] {
++#ifdef VR_GXM_FUSED_MESH
++            if (vr_enhanced_recording) {
++                const auto batch_at=[this](size_t i) {
++                    const auto &b=m_rec_batches[i];
++                    return VitaSortedBatch{b.x1,b.x2,b.y1,b.y2,{m_rec_quads.data()+b.first,b.count}};
++                };
++                return static_cast<VitaRenderer *>(m_gpu3d)->take_sorted_target(m_rec_batches.size(),batch_at,
++                    bitmap.width(),bitmap.height(),m_rec_y0,m_rec_y1,s_moire_blend,t);
++            }
++#endif
++            return m_gpu3d->take_target(m_rec_polys,m_rec_spans,size_t(m_rec_rows)*2,
++                                        bitmap.width(),bitmap.height(),m_rec_y0,m_rec_y1,t);
++        };
++        if (m_gpu3d->make_targets(bitmap.width(),bitmap.height(),G3_TARGETS) && take_target()) {
+ 			m_g3_next = (t + 1) % G3_TARGETS;
+ 			m_parts->d3_target = t;
+ 			m_g3.pictures++;
+@@ -3808,7 +4110,11 @@
+ 		fprintf(stderr, "the 3D on the GPU: drawing into the renderer's texture failed: the pictures come back to the CPU from now on\n");
+ 		m_g3_target = false;
+ 	}
+-	if (m_rec_bad) ok = false;
++	if (m_rec_bad
++#ifdef VR_ENHANCED_GXM
++        || vr_enhanced_recording
++#endif
++    ) ok = false;
+ 	else if (!m_rec_polys.empty()) {
+ #ifdef VR_VITA_GXM
+ 		const uint64_t gpu_start=measure ? trace_ns() : 0;

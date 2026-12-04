@@ -1,0 +1,31 @@
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -1976,7 +1976,7 @@
+ 		cliprect.min_x == 0 && cliprect.max_x == SCREEN_W-1 &&
+ 		cliprect.min_y == 0 && cliprect.max_y == SCREEN_H-1 &&
+ 		bitmap.width() == SCREEN_W && bitmap.height() == SCREEN_H &&
+-		(m_ram_b[0x1138] == 0x12 || m_ram_b[0x1138] == 0x14)) {
++		(m_ram_b[0x1138] == 0x10 || m_ram_b[0x1138] == 0x12 || m_ram_b[0x1138] == 0x14)) {
+ 		std::array<float, SCREEN_H> rows;
+ 		native_backdrop = !smooth_tile_slide(4, rows) && !smooth_tile_slide(6, rows);
+ 	}
+--- a/src/machine/model1_gpu.cpp
++++ b/src/machine/model1_gpu.cpp
+@@ -221,7 +221,7 @@
+ #if defined(__vita__) || defined(VR_VITA_TILES)
+ 	auto &cache = &out == &m_mid ? m_mid_tiles : m_top_tiles;
+ 	if (m_ext == 0 && m_scale == 1 && !m_tile_slide_interpolating &&
+-		(m_ram_b[0x1138] == 0x12 || m_ram_b[0x1138] == 0x14) && title().name == "vr") {
++		(m_ram_b[0x1138] == 0x10 || m_ram_b[0x1138] == 0x12 || m_ram_b[0x1138] == 0x14) && title().name == "vr") {
+ 		unsigned active = 0;
+ 		uint64_t bands = 0;
+ 		for (int layer : layers) {
+@@ -296,7 +296,7 @@
+ 	static const bool skip = getenv("M1_TILE_SKIP") != nullptr;
+ 	if (m_reference_tiles || skip || m_free_cam || m_scale != 1 || m_ext ||
+ 		m_tile_slide_interpolating || title().name != "vr" ||
+-		(m_ram_b[0x1138] != 0x12 && m_ram_b[0x1138] != 0x14)) return false;
++		(m_ram_b[0x1138] != 0x10 && m_ram_b[0x1138] != 0x12 && m_ram_b[0x1138] != 0x14)) return false;
+ 	const std::initializer_list<int> upper{7, 5, 3, 1}, lower{2, 0};
+ 	const auto &layers = above ? upper : lower;
+ 	std::array<float, SCREEN_H> slide;

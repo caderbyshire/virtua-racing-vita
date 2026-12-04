@@ -1,0 +1,17 @@
+--- a/src/machine/model1_gpu.cpp
++++ b/src/machine/model1_gpu.cpp
+@@ -27,6 +27,14 @@
+ 	}
+ 	const int objects = list_objects();
+ 	if (m_arcade_draw_next) draw_arcade_frame();
++#if defined(__vita__) || defined(VR_VITA_ARCADE_PACING)
++	else {
++		// A skipped raw picture still applies its palette, model and light
++		// uploads at capture. The board can rewrite the list before vblank.
++		tgp_scan();
++		m_render_done = true;
++	}
++#endif
+ 	m_last_quads = objects;
+ }
+ 

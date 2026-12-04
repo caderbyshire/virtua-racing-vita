@@ -1,0 +1,65 @@
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -797,15 +797,50 @@
+ 	bus_write16(a, v, 0xffff);
+ }
+ 
++#ifdef VR_VITA_RAM_WORDS
++static_assert(std::endian::native == std::endian::little);
++// Work RAM is ordinary byte-addressed memory between mapped boundaries.
++static uint8_t *ram_word(uint32_t address, std::vector<uint8_t> &nvram, std::vector<uint8_t> &work)
++{
++	const uint32_t a = address - 0x400000, b = address - 0x500000;
++	if (a <= 0xfffc) return nvram.data() + a;
++	if (b <= 0x3fffc) return work.data() + b;
++	return nullptr;
++}
++
++#endif
++
+ uint32_t model1::read32(uint32_t a)
+ {
+-	const uint32_t value = read16(a) | (uint32_t(read16(a + 2)) << 16);
++	uint32_t value;
++#ifdef VR_VITA_RAM_WORDS
++	uint8_t *ram = ram_word(a, m_ram_a, m_ram_b);
++	const uint32_t pc = m_maincpu.pc();
++	if (ram && (!m_gameplay.read_value || pc < m_gameplay.read_pc_first || pc > m_gameplay.read_pc_last))
++		std::memcpy(&value, ram, sizeof value);
++	else
++#endif
++		value = read16(a) | (uint32_t(read16(a + 2)) << 16);
+ 	if (a >= m_gameplay.read32_watch && a <= std::max(m_gameplay.read32_watch, m_gameplay.read32_watch_end) &&
+ 		m_gameplay.read32_value)
+ 		return m_gameplay.read32_value(m_maincpu.pc(), a, value);
+ 	return value;
+ }
+-void model1::write32(uint32_t a, uint32_t v) { write16(a, uint16_t(v)); write16(a + 2, uint16_t(v >> 16)); }
++void model1::write32(uint32_t a, uint32_t v)
++{
++#ifdef VR_VITA_RAM_WORDS
++	static const bool trace_writes = getenv("M1_WATCHW") != nullptr;
++	uint8_t *ram = ram_word(a, m_ram_a, m_ram_b);
++	const uint32_t watched = m_gameplay.work_ram_watch;
++	if (ram && !trace_writes && (a < 0x500000 || !m_gameplay.work_ram_written ||
++			watched < (a & ~1u) || watched > ((a + 3) & ~1u))) {
++		std::memcpy(ram, &v, sizeof v);
++		return;
++	}
++#endif
++	write16(a, uint16_t(v));
++	write16(a + 2, uint16_t(v >> 16));
++}
+ 
+ uint16_t model1::io_read16(uint32_t a) { return bus_read16(a); }
+ void model1::io_write16(uint32_t a, uint16_t v) { bus_write16(a, v, 0xffff); }
+@@ -1990,6 +2025,9 @@
+ 		finish_vita_backdrop();    // includes empty lists with no raster batch
+ #endif
+ 		m_walk_ns = trace_ns() - walk0;
++#if defined(__vita__) && !defined(M1_ALWAYS_FRAME_TIMINGS)
++		if (vita_draw.requested) m_work.scene_3d_ns += m_walk_ns;
++#endif
+ 		if (overlap) m_layers_job.wait("M1 2D wait");
+ 		// In parts the HUD's image is made here, before the game's next frame may start (below):
+ 		// the layers are made from the tile RAM it writes. (Its place in the parts' list is the same.)

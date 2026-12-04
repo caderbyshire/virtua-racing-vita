@@ -1,0 +1,304 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -309,7 +309,12 @@
+ 	static constexpr uint32_t SHADOW_KEY = 0xfd000000;
+ 	static constexpr int PAD = 32;                  // arcade pixels round a moved backdrop's image
+ 	enum { TEX_L6, TEX_L4, TEX_L6M, TEX_L4M, TEX_MID, TEX_TOP, TEX_SKY, TEX_3D, TEX_SIDES, TEX_OVERLAY, TEX_COUNT };
+-	struct gpu_image { const uint32_t *px = nullptr; int w = 0, h = 0; size_t stride = 0; uint64_t gen = 0; };
++	struct gpu_image {
++		const uint32_t *px = nullptr; int w = 0, h = 0; size_t stride = 0; uint64_t gen = 0;
++#if defined(__vita__) || defined(VR_VITA_TILES)
++		uint64_t previous_gen = 0, changed_bands = ~uint64_t{0};
++#endif
++	};
+ 	struct gpu_op { int tex = -1; float sx = 0, sy = 0, sw = 0, sh = 0, dx = 0, dy = 0, dw = 0, dh = 0; int clip_x0 = 0, clip_x1 = 1 << 30; uint32_t colour = 0; };
+ 	struct gpu_parts {
+ 		gpu_image img[TEX_COUNT];
+@@ -779,6 +784,15 @@
+ 	std::vector<std::pair<int16_t, int16_t>> m_span; // m_bitmap: KEY but [first, second) of each row
+ 	bool m_bitmap_whole = true;                      // (or none of it is KEY: a picture drawn whole)
+ 	void parts_layer(int layer, int flags, const bitmap_rgb32 &px, bool stretch, float sdx, float sdy);
++	struct cabinet_tile_cache {
++		uint64_t tiles = 0, palette = 0, changed = 0, previous_gen = 0;
++		unsigned active = 0;
++		bool valid = false;
++	};
++#if defined(__vita__) || defined(VR_VITA_TILES)
++	cabinet_tile_cache m_mid_tiles, m_top_tiles;
++#endif
++	gpu_image composite_image(const bitmap_rgb32 &out, uint64_t gen) const;
+ 	void parts_composite(bitmap_rgb32 &out, uint64_t &key, uint64_t &gen, std::initializer_list<int> layers);
+ 	const bitmap_rgb32 &padded_middle(const bitmap_rgb32 &src, bitmap_rgb32 &out, uint64_t &key, uint64_t &gen, uint64_t src_gen);
+ 	void parts_sky(const sky_art &a, int x_off, int y_base, int oy);
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -1743,6 +1743,18 @@
+ 		// the same bitmap as the polygons. A GPU polygon target has no such
+ 		// bitmap, so submit the two opaque tile layers below it explicitly.
+ 		if (m_parts && (layer == 4 || layer == 6) && (flags & segas24_tile::DRAW_OPAQUE)) {
++#if defined(__vita__) || defined(VR_VITA_TILES)
++			if (m_tiles.backdrop_rectangles(layer, [&](int map, const uint32_t *pixels, uint64_t gen,
++						int sx, int sy, int x, int y, int cols, int rows) {
++				gpu_op op;
++				op.tex = map == 2 ? TEX_L4M : TEX_L6M;
++				op.sx = float(sx); op.sy = float(sy);
++				op.dx = float(x); op.dy = float(y);
++				op.sw = op.dw = float(cols); op.sh = op.dh = float(rows);
++				m_parts->img[op.tex] = {pixels, 512, 512, 512, gen};
++				m_parts->ops.push_back(op);
++			})) return;
++#endif
+ 			const auto &cached = cached_layer(layer, flags);
+ 			gpu_op op;
+ 			op.tex = layer == 4 ? TEX_L4 : TEX_L6;
+@@ -1992,7 +2004,7 @@
+ 		if (m_parts) {
+ 			if (!m_free_cam) {
+ 				parts_composite(m_mid, m_mid_key, m_mid_gen, { 2, 0 });
+-				m_parts->img[TEX_MID] = { &m_mid.pix(0), m_mid.width(), m_mid.height(), size_t(m_mid.width()), m_mid_gen };
++				m_parts->img[TEX_MID] = composite_image(m_mid, m_mid_gen);
+ 				gpu_op mid; mid.tex = TEX_MID; mid.sw = float(m_mid.width()); mid.sh = SCREEN_H; mid.dw = float(m_mid.width() * m_scale); mid.dh = float(SCREEN_H * m_scale);
+ 				m_parts->ops.push_back(mid);
+ 			}
+@@ -2116,7 +2128,7 @@
+ 		// the layers are made from the tile RAM it writes. (Its place in the parts' list is the same.)
+ 		if (m_parts && !m_free_cam) {
+ 			parts_composite(m_top, m_top_key, m_top_gen, { 7, 5, 3, 1 });
+-			m_parts->img[TEX_TOP] = { &m_top.pix(0), m_top.width(), m_top.height(), size_t(m_top.width()), m_top_gen };
++			m_parts->img[TEX_TOP] = composite_image(m_top, m_top_gen);
+ 			gpu_op o; o.tex = TEX_TOP; o.sw = float(m_top.width()); o.sh = SCREEN_H; o.dw = float(m_top.width() * m_scale); o.dh = float(SCREEN_H * m_scale);
+ 			m_parts->ops.push_back(o);
+ 		}
+--- a/src/machine/s24tile.h
++++ b/src/machine/s24tile.h
+@@ -192,8 +192,12 @@
+ 			std::array<bool, 256> changed;
+ 			for (unsigned bank = 0; bank < changed.size(); ++bank)
+ 				changed[bank] = std::memcmp(&m_tile_colours[16 * bank], pens + 16 * bank, 16 * sizeof(*pens)) != 0;
+-			for (int entry = 0x2000; entry < 0x4000; ++entry)
+-				if (changed[(tile_ram[entry] >> 7) & 255]) colour_backdrop_entry(entry);
++			const uint64_t revision = ++m_revision;
++			for (int entry = 0x2000; entry < 0x4000; ++entry) {
++				if (!changed[(tile_ram[entry] >> 7) & 255]) continue;
++				colour_backdrop_entry(entry);
++				m_backdrop_palette_revision[(entry >> 12) - 2] = revision;
++			}
+ 			std::copy_n(pens, m_tile_colours.size(), m_tile_colours.begin());
+ 		} else if (m_dirty) {
+ 			std::copy_n(pens, m_tile_colours.size(), m_tile_colours.begin());
+@@ -225,13 +229,128 @@
+ 			}
+ 		}
+ #endif
++#if defined(__vita__) || defined(VR_VITA_TILES)
++		for (int map = 0; map < 4; ++map) {
++			if (!(decoded_maps & (1u << map))) continue;
++			for (int priority = 0; priority < 2; ++priority)
++				m_has_ink[map][priority] = std::any_of(m_rows[map].begin(), m_rows[map].end(),
++					[priority](const row_coverage &r) { return r.visible[priority] != 0; });
++		}
++		for (int pair = 0; pair < 2; ++pair) {
++			if (!m_dirty && m_window_revision[pair] == m_mask_revision[pair]) continue;
++			const uint16_t *mask = &tile_ram[0x6000 + pair * 0x800];
++			const auto end = mask + 384 * 4;
++			m_window_visible[pair][0] = std::any_of(mask, end, [](uint16_t m) { return m != 0xffff; });
++			m_window_visible[pair][1] = std::any_of(mask, end, [](uint16_t m) { return m != 0; });
++			m_window_revision[pair] = m_mask_revision[pair];
++		}
++#endif
+ 		if (m_dirty || m_entries_dirty || m_chars_dirty) std::fill(m_entry_dirty.begin(), m_entry_dirty.end(), 0);
+ 		if (m_dirty || m_chars_dirty) std::fill(m_char_dirty.begin(), m_char_dirty.end(), 0);
+ 		m_dirty = m_entries_dirty = m_chars_dirty = false;
+ 	}
+ 
++#if defined(__vita__) || defined(VR_VITA_TILES)
++	static constexpr uint64_t cabinet_bands = (uint64_t{1} << (384 / 8)) - 1;
++	uint64_t tile_generation() const { return m_revision; }
++
++	bool has_cabinet_pixels(int layer) const
++	{
++		const int map = layer >> 1, priority = layer & 1;
++		if (tile_ram[0x5004 + map] & 0x8000) return false;
++		if (tile_ram[0x5004 + (map & 2)] & 0x6000)
++			return !(map & 1) && (m_has_ink[map][priority] || m_has_ink[map ^ 1][priority]);
++		return m_window_visible[map >> 1][map & 1] && m_has_ink[map][priority];
++	}
++
++	uint64_t changed_cabinet_bands(int layer, uint64_t since) const
++	{
++		if (layer_revision(layer) <= since) return 0;
++		const int map = layer >> 1;
++		if (scroll_revision(map) > since || line_revision(map) > since ||
++			m_mask_revision[map >> 1] > since) return cabinet_bands;
++		const bool split = tile_ram[0x5004 + (map & 2)] & 0x6000;
++		const int scroll = tile_ram[0x5004 + map] & 511;
++		uint64_t bands = 0;
++		for (int band = 0; band < 48; ++band) {
++			const int sy = band * 8 + scroll;
++			for (const int row : {(sy & 511) >> 3, ((sy + 7) & 511) >> 3})
++				if (m_tile_row_revision[map][row] > since ||
++					(split && m_tile_row_revision[map ^ 1][row] > since))
++					bands |= uint64_t{1} << band;
++		}
++		return bands;
++	}
++
++	void draw_cabinet_rows(bitmap_rgb32 &dest, int layer, int top, int bottom)
++	{
++		const int map = layer >> 1;
++		if (tile_ram[0x5004 + (map & 2)] & 0x6000) {
++			draw(dest, {0, 495, top, bottom - 1}, layer, 0, 0);
++			return;
++		}
++		const uint16_t *mask = &tile_ram[layer & 4 ? 0x6800 : 0x6000];
++		const int scroll = tile_ram[0x5000 + map];
++		const bool per_line = scroll & 0x8000;
++		for (int y = top; y < bottom;) {
++			const int sx = (-(per_line ? tile_ram[0x4000 + map * 512 + y] : scroll)) & 511;
++			const int sy = (tile_ram[0x5004 + map] + y) & 511;
++			const int end = per_line ? y + 1 : bottom;
++			const int cut = std::min(496, 512 - sx);
++			draw_rect(map, dest, mask, layer & 1, 0, map & 1, sx, sy, 0, y, cut, end);
++			if (cut < 496) draw_rect(map, dest, mask, layer & 1, 0, map & 1, 0, sy, cut, y, 496, end);
++			y = end;
++		}
++	}
++
++	// Each original 512-square map keeps its pixels as the camera scrolls.
++	// Split it only at the cabinet's window and the source texture wrap.
++	template<class Emit>
++	bool backdrop_rectangles(int layer, Emit emit) const
++	{
++		const int map = layer >> 1;
++		const int v = tile_ram[0x5004 + map];
++		if (v & 0x8000) return true;
++		const int mode = (tile_ram[0x5006] >> 13) & 3;
++		if (!mode) return false; // this mode uses the per-tile window mask
++		if (map == 3) return true; // the even map draws both halves of the split
++		const int h = tile_ram[0x5002];
++		if (h & 0x8000) return false; // individual scanline scroll
++		const auto piece = [&](int source, int left, int top, int right, int bottom) {
++			for (int y = top; y < bottom;) {
++				const int sy = (y + v) & 511;
++				const int rows = std::min(bottom - y, 512 - sy);
++				for (int x = left; x < right;) {
++					const int sx = (x - h) & 511;
++					const int cols = std::min(right - x, 512 - sx);
++					emit(source, m_backdrop_rgb[source - 2].data(),
++						std::max(m_map_revision[source], m_backdrop_palette_revision[source - 2]),
++						sx, sy, x, y, cols, rows);
++					x += cols;
++				}
++				y += rows;
++			}
++		};
++		if (mode == 1) {
++			const int cut = std::min((-v) & 511, 384);
++			const int first = (-v & 512) ? 2 : 3;
++			piece(first, 0, 0, 496, cut);
++			piece(first ^ 1, 0, cut, 496, 384);
++		} else {
++			const int cut = std::min(h & 511, 496);
++			const int first = (h & 512) ? 2 : 3;
++			piece(first, 0, 0, cut, 384);
++			piece(first ^ 1, cut, 0, 496, 384);
++		}
++		return true;
++	}
++#endif
++
+ 	void draw(bitmap_rgb32 &bitmap, const rectangle &cliprect, int layer, int lpri, int flags_in)
+ 	{
++#if defined(__vita__) || defined(VR_VITA_TILES)
++		if (!(flags_in & DRAW_OPAQUE) && !has_cabinet_pixels(layer)) return;
++#endif
+ 		uint16_t hscr = tile_ram[0x5000 + (layer >> 1)];
+ 		uint16_t vscr = tile_ram[0x5004 + (layer >> 1)];
+ 		uint16_t ctrl = tile_ram[0x5004 + ((layer >> 1) & 2)];
+@@ -414,6 +533,10 @@
+ 	// The cabinet's opaque backdrops come from the second pair of maps.
+ 	// Their pixels keep their colours as the camera scrolls and windows move.
+ 	std::vector<uint32_t> m_backdrop_rgb[2];
++	uint64_t m_backdrop_palette_revision[2]{};
++	uint64_t m_tile_row_revision[4][64]{};
++	uint64_t m_window_revision[2]{};
++	bool m_has_ink[4][2]{}, m_window_visible[2][2]{};
+ 	std::array<uint32_t, 4096> m_tile_colours{};
+ 	void colour_backdrop_entry(int entry)
+ 	{
+@@ -451,6 +574,9 @@
+ 	void decode_entry(int e)
+ 	{
+ 		const int l = e >> 12, ty = (e >> 6) & 63, tx = e & 63;
++#if defined(__vita__) || defined(VR_VITA_TILES)
++		m_tile_row_revision[l][ty] = m_revision + 1;
++#endif
+ 		const uint16_t val = tile_ram[e];
+ 		const uint32_t code = val & tile_mask, color = (val >> 7) & 0xff;
+ 		const uint8_t cat = (val & 0x8000) ? 1 : 0;
+--- a/src/machine/model1_gpu.cpp
++++ b/src/machine/model1_gpu.cpp
+@@ -195,8 +195,63 @@
+ // widescreen curtains (a row a layer covers edge to edge carried out across the sides). Made when
+ // a layer was drawn again; its number changes only when the result does, so an unchanged HUD
+ // isn't uploaded again.
++model1::gpu_image model1::composite_image(const bitmap_rgb32 &out, uint64_t gen) const
++{
++	gpu_image image{out.data(), out.width(), out.height(), size_t(out.width()), gen};
++#if defined(__vita__) || defined(VR_VITA_TILES)
++	const auto &cache = &out == &m_mid ? m_mid_tiles : m_top_tiles;
++	if (cache.valid) {
++		if (!cache.active) image.px = nullptr;
++		image.previous_gen = cache.previous_gen;
++		image.changed_bands = cache.changed;
++	}
++#endif
++	return image;
++}
++
+ void model1::parts_composite(bitmap_rgb32 &out, uint64_t &key, uint64_t &gen, std::initializer_list<int> layers)
+ {
++#if defined(__vita__) || defined(VR_VITA_TILES)
++	auto &cache = &out == &m_mid ? m_mid_tiles : m_top_tiles;
++	if (m_ext == 0 && m_scale == 1 && !m_tile_slide_interpolating &&
++		(m_ram_b[0x1138] == 0x12 || m_ram_b[0x1138] == 0x14) && title().name == "vr") {
++		unsigned active = 0;
++		uint64_t bands = 0;
++		for (int layer : layers) {
++			if (!m_tiles.has_cabinet_pixels(layer)) continue;
++			active |= 1u << layer;
++			bands |= m_tiles.changed_cabinet_bands(layer, cache.tiles);
++		}
++		if (!cache.valid || active != cache.active || (active && cache.palette != m_tile_palette_revision))
++			bands = segas24_tile::cabinet_bands;
++		if (out.width() != SCREEN_W) {
++			out.allocate(SCREEN_W, SCREEN_H);
++			bands = segas24_tile::cabinet_bands;
++		}
++		if (bands) {
++			for (uint64_t pending = bands; pending;) {
++				const int first = std::countr_zero(pending);
++				const int count = std::countr_one(pending >> first);
++				const int top = first * 8, bottom = (first + count) * 8;
++				std::fill_n(&out.pix(top), size_t(bottom - top) * SCREEN_W, KEY);
++				for (int layer : layers)
++					if (active & (1u << layer)) m_tiles.draw_cabinet_rows(out, layer, top, bottom);
++				pending &= ~(((uint64_t{1} << count) - 1) << first);
++			}
++			cache.changed = bands;
++			cache.previous_gen = gen++;
++		}
++		cache.valid = true;
++		cache.tiles = m_tiles.tile_generation();
++		cache.palette = m_tile_palette_revision;
++		cache.active = active;
++		return;
++	}
++	if (cache.valid) {
++		cache.valid = false;
++		key = ~uint64_t{0};
++	}
++#endif
+ 	const int tw = SCREEN_W + 2 * m_ext;
+ 	uint64_t k = 1469598103934665603ull;
+ 	auto mix = [&](uint64_t v) { k = (k ^ v) * 1099511628211ull; };

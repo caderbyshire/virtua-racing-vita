@@ -1,0 +1,12 @@
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -1983,7 +1983,8 @@
+ #endif
+ 
+ 		quad_t cquad;
+-		cquad.foreground = foreground;
++		// Original cabinet lists sort the spinning SEGA logo at its submitted depth.
++		cquad.foreground = foreground && !(m_original_cabinet && !m_view->hd_raster && !m_ext);
+ 		int appearance = 0;
+ 		int clip_level = 0;
+ 		unsigned clip_out = 0;

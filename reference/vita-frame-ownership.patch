@@ -1,0 +1,45 @@
+--- a/src/gpu/gpu3d.h
++++ b/src/gpu/gpu3d.h
+@@ -77,6 +77,11 @@
+ 	virtual bool draw_target(const gpu3d_poly *polys, size_t count, const gpu3d_span *spans, size_t nspans, size_t rowspans,
+ 		int w, int h, int y0, int y1, int t)
+ 	{ (void)polys; (void)count; (void)spans; (void)nspans; (void)rowspans; (void)w; (void)h; (void)y0; (void)y1; (void)t; return false; }
++	// An asynchronous renderer can retain this frame's vectors and return the previous frame's storage.
++	virtual bool take_target(std::vector<gpu3d_poly> &polys, std::vector<gpu3d_span> &spans,
++			size_t extra, int w, int h, int top, int bottom, int target) {
++		return draw_target(polys.data(), polys.size(), spans.data(), spans.size(), extra, w, h, top, bottom, target);
++	}
+ };
+ 
+ // Metal (gpu3d_metal.mm, Apple only): on `mtl_device` (an id<MTLDevice>), the system's default when
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -1787,7 +1787,7 @@
+ 		} else {
+ 			p = m_pointpt++;
+ 			p->x = coords[0]; p->y = coords[1]; p->z = coords[2];
+-			transform_uncached(p);
++			m_view->transform_point(p);
+ 			p->mesh_projected = false;
+ 			p->mesh_clip = 0xff;
+ 		}
+@@ -3417,8 +3417,9 @@
+ 	// usual way from now on.
+ 	if (m_g3_target && m_parts && !check && !m_rec_bad && (!m_edge_aa || m_gpu_edge) && !m_rec_polys.empty()) {
+ 		const int t = m_g3_next;
++		const int submitted = int(m_rec_polys.size());
+ 		if (m_gpu3d->make_targets(bitmap.width(), bitmap.height(), G3_TARGETS) &&
+-			m_gpu3d->draw_target(m_rec_polys.data(), m_rec_polys.size(), m_rec_spans.data(), m_rec_spans.size(), size_t(m_rec_rows) * 2,
++			m_gpu3d->take_target(m_rec_polys, m_rec_spans, size_t(m_rec_rows) * 2,
+ 								 bitmap.width(), bitmap.height(), m_rec_y0, m_rec_y1, t)) {
+ 			m_g3_next = (t + 1) % G3_TARGETS;
+ 			m_parts->d3_target = t;
+@@ -3426,7 +3427,7 @@
+ 			m_g3.gpu = true;
+ 			m_g3.gpu_ms = 0;
+ 			m_g3.rec_ms = m_rec_ms;
+-			m_g3.polys = int(m_rec_polys.size());
++			m_g3.polys = submitted;
+ 			m_g3.ms = m_rec_ms + (trace_ns() - t0) / 1e6;
+ 			m_g3.handed++;
+ 			return;

@@ -1,0 +1,132 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -183,6 +183,8 @@
+ 	bool use_tgp_program(const std::vector<uint8_t> &rom);
+ 	void use_reference_tgp_rounding();
+ 	bool racing_geometry_counts(uint64_t &native, uint64_t &firmware) const;
++	bool copy_racing_matrix(uint32_t list_address);
++	uint64_t racing_matrix_copies() const;
+ 	bool tgp_is_lle() const { return bool(m_lle); }
+ 	bool tgp_has_hle() const { return bool(m_tgp_hle_reset); }
+ 	uint64_t tgp_cycles_executed() const;
+@@ -488,7 +490,7 @@
+ 	void io_write8(uint32_t a, uint8_t v) override { io_write16(a & ~1, v); }
+ 	uint16_t io_read16(uint32_t a) override;
+ 	void io_write16(uint32_t a, uint16_t v) override;
+-	uint32_t io_read32(uint32_t a) override { return io_read16(a) | (uint32_t(io_read16(a + 2)) << 16); }
++	uint32_t io_read32(uint32_t a) override;
+ 	void io_write32(uint32_t a, uint32_t v) override { io_write16(a, v); io_write16(a + 2, v >> 16); }
+ 
+ private:
+--- a/src/machine/model1_tgp_lle.cpp
++++ b/src/machine/model1_tgp_lle.cpp
+@@ -16,7 +16,7 @@
+ {
+ 	#ifdef VR_NATIVE_RACING_GEOMETRY
+ 	bool native_enabled=false, firmware_command=false, firmware_ready=false;
+-	u64 native_commands=0, firmware_commands=0;
++	u64 native_commands=0, firmware_commands=0, matrix_copies=0;
+ 	std::optional<VRRacingGeometry> geometry;
+ #endif
+ 	struct state
+@@ -123,7 +123,7 @@
+ #ifdef VR_NATIVE_RACING_GEOMETRY
+ 		if (geometry) geometry->reset();
+ 		firmware_command=firmware_ready=false;
+-		native_commands=firmware_commands=0;
++		native_commands=firmware_commands=matrix_copies=0;
+ #endif
+ 		fifo_in.clear();
+ 		fifo_out.clear();
+@@ -405,6 +405,91 @@
+ 	return status;
+ }
+ 
++uint32_t model1::io_read32(uint32_t a)
++{
++#ifdef VR_NATIVE_RACING_GEOMETRY
++	if (m_lle && m_lle->native_enabled && !m_lle->firmware_command && !(a & 3)) {
++		if (a - 0xd80000u < 0x20000u) {
++			// The low port pops and applies gameplay callbacks. The high port
++			// returns the upper half of the same latch, including on underflow.
++			const uint32_t low=lle_v60_r(a);
++			return low | (m_v60_copro_fifo_r & 0xffff0000u);
++		}
++		if (a - 0xd20000u < 0x20000u) {
++			const uint32_t word=m_lle->copro_ram[m_v60_copro_ram_adr & 0x1fff];
++			if (m_v60_copro_ram_adr & 0x8000) ++m_v60_copro_ram_adr;
++			return word;
++		}
++	}
++#endif
++	const uint32_t low=io_read16(a);
++	return low | (uint32_t(io_read16(a+2)) << 16);
++}
++
++uint64_t model1::racing_matrix_copies() const
++{
++#ifdef VR_NATIVE_RACING_GEOMETRY
++	return m_lle ? m_lle->matrix_copies : 0;
++#else
++	return 0;
++#endif
++}
++
++bool model1::copy_racing_matrix(uint32_t destination)
++{
++#ifdef VR_NATIVE_RACING_GEOMETRY
++	static const bool watch=getenv("M1_WATCHW")!=nullptr;
++	const uint32_t pc=m_maincpu.pc();
++	const uint32_t offset=destination & 0xffff;
++	if (watch || !m_lle || !m_lle->native_enabled || m_lle->firmware_command ||
++		!m_lle->geometry->ready() || !m_lle->fifo_out.empty() || !m_lle->fifo_in.empty() ||
++		m_gameplay.copro_write || m_gameplay.draw_camera ||
++		(pc!=0xff8504 && pc!=0xff85dc) || destination-0x600000u>=0x20000u ||
++		!offset || (offset&3) || offset>0x10000-48) return false;
++
++	// The preceding command word went through list_written at the original
++	// writer PC, recording the car, track section or mechanic who owns it.
++	// The twelve following data words have no writer or camera attachment.
++	auto &t=*m_lle;
++	constexpr uint32_t matrix_read=0x08800000;
++	VRGeometryReply reply;
++	t.geometry->input(matrix_read,reply);
++	++t.native_commands;
++	m_v60_copro_fifo_w=matrix_read;
++	// Supply each original IN instruction address to the rendering options.
++	if (m_gameplay.copro_result) for (unsigned i=0;i<12;++i)
++		reply.words[i]=m_gameplay.copro_result(pc+8+4*i,reply.words[i]);
++	m_v60_copro_fifo_r=reply.words[11];
++	++t.diagnostics.input_written;
++	++t.diagnostics.input_read;
++	t.diagnostics.input_peak=std::max(t.diagnostics.input_peak,size_t(1));
++	t.diagnostics.output_written+=12;
++	t.diagnostics.output_read+=12;
++	t.diagnostics.output_peak=std::max(t.diagnostics.output_peak,size_t(12));
++
++	const unsigned buffer=(destination>>16)&1, word=offset/2;
++	auto &list=buffer ? m_display_list1 : m_display_list0;
++	static_assert(std::endian::native==std::endian::little);
++	std::memcpy(&list[word],reply.words.data(),48);
++	m_list_written[buffer]=m_frame;
++	auto &extra=m_list_extra[buffer];
++	if (m_gameplay.matrix_objects && !extra.empty()) extra.erase(extra.lower_bound(word),extra.lower_bound(word+24));
++	if ((m_smooth || m_gameplay.object || m_gameplay.rear_view_pivot) && m_video->records) {
++		auto &owners=m_list_owner[buffer];
++		auto &camera=m_list_camera_follow[buffer];
++		if (owners.empty()) owners.assign(0x8000,0);
++		if (camera.empty()) camera.assign(0x8000,0);
++		std::fill_n(owners.begin()+word,24,0);
++		std::fill_n(camera.begin()+word,24,0);
++	}
++	++t.matrix_copies;
++	return true;
++#else
++	(void)destination;
++	return false;
++#endif
++}
++
+ // V60 side, as MAME's model1_m.cpp with the TGP brought up to date first.
+ u16 model1::lle_v60_r(uint32_t a)
+ {

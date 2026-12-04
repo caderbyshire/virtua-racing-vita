@@ -1,0 +1,50 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -190,6 +190,7 @@
+ 	uint64_t racing_matrix_copies() const;
+ 	bool project_racing_car(uint32_t car);
+ 	uint64_t racing_car_projections() const;
++	bool racing_road_contact(uint32_t height, uint32_t list, uint32_t x, uint32_t z, uint32_t &surface, uint32_t &quad);
+ 	bool racing_binary(unsigned kind, uint32_t left, uint32_t right, uint32_t read_pc, uint32_t &result);
+ 	bool advance_racing_rival(uint32_t car, uint32_t heading, uint32_t speed, uint32_t &last_velocity);
+ 	uint64_t racing_rival_moves() const;
+--- a/src/machine/model1_tgp_lle.cpp
++++ b/src/machine/model1_tgp_lle.cpp
+@@ -603,6 +603,37 @@
+ #endif
+ }
+ 
++// A complete road lookup publishes its height and quad in shared TGP RAM.
++// The busy word is already zero when the uninterrupted V60 routine reads it.
++bool model1::racing_road_contact(uint32_t height, uint32_t list, uint32_t x, uint32_t z,
++                                uint32_t &surface, uint32_t &quad)
++{
++#ifdef VR_NATIVE_RACING_GEOMETRY
++	static const bool watch = getenv("M1_WATCHW") != nullptr;
++	if (watch || m_maincpu.pc() != 0xfed56f || !m_lle || !m_lle->native_enabled ||
++		m_lle->firmware_command || !m_lle->geometry->ready() ||
++		!m_lle->fifo_in.empty() || !m_lle->fifo_out.empty() || m_gameplay.copro_write ||
++		(m_gameplay.read_value && m_gameplay.read_pc_first <= 0xfed5d0 && m_gameplay.read_pc_last >= 0xfed56f))
++		return false;
++	auto &t = *m_lle;
++	VRGeometryReply reply;
++	t.geometry->road_contact(height, list, x, z, reply);
++	for (unsigned i=0; i<reply.written; ++i) t.copro_ram[reply.stores[i].address]=reply.stores[i].value;
++	m_v60_copro_fifo_w=z;
++	m_v60_copro_ram_adr=0x8003;
++	surface=t.copro_ram[1];
++	quad=t.copro_ram[2];
++	++t.native_commands;
++	t.diagnostics.input_read+=5;
++	t.diagnostics.input_written+=5;
++	t.diagnostics.input_peak=std::max(t.diagnostics.input_peak, size_t(1));
++	return true;
++#else
++	(void)height; (void)list; (void)x; (void)z; (void)surface; (void)quad;
++	return false;
++#endif
++}
++
+ // A complete MOV/MOV/MOV/IN sequence lowered during the Vita build.
+ // Bits 0..1 select the cabinet arithmetic operation, bits 2 and 3 select
+ // ordinary memory for the two source operands. All guards precede state changes.

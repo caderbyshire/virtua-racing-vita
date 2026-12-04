@@ -1,0 +1,80 @@
+--- a/src/core/mb86233.h
++++ b/src/core/mb86233.h
+@@ -80,6 +80,7 @@
+ 	void load_state(const state &saved);
+ 	// Runs for the cycle budget or until a FIFO stalls; returns cycles actually consumed.
+ 	int run(int cycles);
++	bool select_compiled_program();
+ 	void stall() { m_stall = true; m_stalled = true; }
+ 	bool stalled() const { return m_stalled; }
+ 	u16 pc() const { return m_pc; }
+@@ -128,4 +129,9 @@
+ 	void write_mem_internal_1(u32 r, u32 v, bool bank);
+ 	void write_mem_external_1(u32 r, u32 v);
+ 	void write_mem_io_1(u32 r, u32 v);
++	bool m_compiled_program = false;
++	template<bool single_instruction> void execute_batch(u32 fixed_opcode);
++	void execute_compiled();
++	template<unsigned page> void execute_page();
++
+ };
+--- a/src/core/mb86233.cpp
++++ b/src/core/mb86233.cpp
+@@ -605,12 +605,17 @@
+ 	return cycles - m_icount;
+ }
+ 
+-void mb86233_device::execute_run()
++// A static ROM translation passes a constant opcode here, so the target C++
++// compiler folds the opcode switch and its addressing-mode switches at build time.
++template<bool single_instruction>
++#if defined(VR_COMPILED_TGP)
++__attribute__((always_inline))
++#endif
++inline void mb86233_device::execute_batch(u32 fixed_opcode)
+ {
+ 	while(m_icount > 0) {
+-		m_ppc = m_pc;
+-		
+-		u32 opcode = m_bus->prog_r(m_pc++);
++		m_ppc = m_pc++;
++		const u32 opcode = single_instruction ? fixed_opcode : m_bus->prog_r(m_ppc);
+ 
+ 		switch((opcode >> 26) & 0x3f) {
+ 		case 0x00: {
+@@ -1112,5 +1117,21 @@
+ 			return;
+ 		}
+ 		m_icount--;
+-	}
+-}
++		if constexpr (single_instruction) return;
++	}
++}
++
++#ifdef VR_COMPILED_TGP
++#include "vr-tgp.inc"
++#endif
++
++void mb86233_device::execute_run()
++{
++#ifdef VR_COMPILED_TGP
++	if (m_compiled_program) {
++		execute_compiled();
++		return;
++	}
++#endif
++	execute_batch<false>(0);
++}
+--- a/src/machine/model1_tgp_lle.cpp
++++ b/src/machine/model1_tgp_lle.cpp
+@@ -38,6 +38,9 @@
+ 		: m(mm), prog(0x800), data_rom(data), copro_ram(0x2000)
+ 	{
+ 		memcpy(prog.data(), rom.data(), std::min(rom.size(), size_t(0x2000)));
++#ifdef VR_COMPILED_TGP
++		cpu.select_compiled_program();
++#endif
+ 	}
+ 
+ 	state save_state() const

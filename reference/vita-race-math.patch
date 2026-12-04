@@ -1,0 +1,67 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -190,6 +190,7 @@
+ 	uint64_t racing_matrix_copies() const;
+ 	bool project_racing_car(uint32_t car);
+ 	uint64_t racing_car_projections() const;
++	bool racing_binary(unsigned kind, uint32_t left, uint32_t right, uint32_t read_pc, uint32_t &result);
+ 	bool advance_racing_rival(uint32_t car, uint32_t heading, uint32_t speed, uint32_t &last_velocity);
+ 	uint64_t racing_rival_moves() const;
+ 	bool tgp_is_lle() const { return bool(m_lle); }
+--- a/src/machine/model1_tgp_lle.cpp
++++ b/src/machine/model1_tgp_lle.cpp
+@@ -603,6 +603,54 @@
+ #endif
+ }
+ 
++// A complete MOV/MOV/MOV/IN sequence lowered during the Vita build.
++// Bits 0..1 select the cabinet arithmetic operation, bits 2 and 3 select
++// ordinary memory for the two source operands. All guards precede state changes.
++bool model1::racing_binary(unsigned kind, uint32_t left, uint32_t right, uint32_t read_pc, uint32_t &result)
++{
++#ifdef VR_NATIVE_RACING_GEOMETRY
++	static const bool watch = getenv("M1_WATCHW") != nullptr;
++	if (kind >= 16 || watch || !m_lle || !m_lle->native_enabled || m_lle->firmware_command ||
++		!m_lle->geometry->ready() || !m_lle->fifo_out.empty() || !m_lle->fifo_in.empty() ||
++		m_gameplay.copro_write) return false;
++	const auto direct_word = [&](uint32_t address, uint32_t &word) {
++		const uint32_t start = m_maincpu.pc();
++		if ((m_gameplay.read_value && m_gameplay.read_pc_first <= read_pc && m_gameplay.read_pc_last >= start) ||
++			(m_gameplay.read32_value && address >= m_gameplay.read32_watch &&
++			 address <= std::max(m_gameplay.read32_watch, m_gameplay.read32_watch_end))) return false;
++		const uint8_t *p;
++		if (address - 0x400000u <= 0xfffc) p = m_ram_a.data() + (address - 0x400000u);
++		else if (address - 0x500000u <= 0x3fffc) p = m_ram_b.data() + (address - 0x500000u);
++		else if (address - 0xf80000u <= 0x7fffc && address + 4 <= m_regions.maincpu.size())
++			p = m_regions.maincpu.data() + address;
++		else return false;
++		std::memcpy(&word, p, sizeof word);
++		return true;
++	};
++	if (((kind & 4) && !direct_word(left, left)) || ((kind & 8) && !direct_word(right, right)))
++		return false;
++
++	auto &t = *m_lle;
++	m_v60_copro_fifo_w = right;
++	m_v60_copro_fifo_r = t.geometry->binary(kind & 3, left, right);
++	++t.native_commands;
++	t.diagnostics.input_read += 3;
++	t.diagnostics.input_written += 3;
++	++t.diagnostics.output_read;
++	++t.diagnostics.output_written;
++	t.diagnostics.input_peak = std::max(t.diagnostics.input_peak, size_t(1));
++	t.diagnostics.output_peak = std::max(t.diagnostics.output_peak, size_t(1));
++	m_maincpu.set_reg(32, read_pc);
++	if (m_gameplay.copro_result)
++		m_v60_copro_fifo_r = m_gameplay.copro_result(read_pc, m_v60_copro_fifo_r);
++	result = m_v60_copro_fifo_r;
++	return true;
++#else
++	(void)kind; (void)left; (void)right; (void)read_pc; (void)result;
++	return false;
++#endif
++}
++
+ // V60 side, as MAME's model1_m.cpp with the TGP brought up to date first.
+ u16 model1::lle_v60_r(uint32_t a)
+ {

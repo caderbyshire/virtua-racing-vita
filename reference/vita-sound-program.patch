@@ -1,0 +1,68 @@
+--- a/third_party/musashi/m68kcpu.c
++++ b/third_party/musashi/m68kcpu.c
+@@ -955,6 +955,14 @@
+ 
+ /* Execute some instructions until we use up num_cycles clock cycles */
+ /* ASG: removed per-instruction interrupt checks */
++#ifdef VR_NATIVE_SOUND
++/* The generated driver uses this board's fixed MC68000 configuration. */
++#if M68K_EMULATE_PREFETCH || M68K_EMULATE_ADDRESS_ERROR || M68K_EMULATE_BUS_ERROR || M68K_EMULATE_TRACE || M68K_EMULATE_FC
++#error Sound translation requires the Model 1 sound board configuration
++#endif
++#include "vr-sound.inc"
++#endif
++
+ int m68k_execute(int num_cycles)
+ {
+ 	/* eat up any reset cycles */
+@@ -987,6 +995,9 @@
+ 		do
+ 		{
+ 			int i;
++#ifdef VR_NATIVE_SOUND
++			if (vr_sound_enabled && vr_sound_run()) continue;
++#endif
+ 			/* Set tracing accodring to T1. (T0 is done inside instruction) */
+ 			m68ki_trace_t1(); /* auto-disable (see m68kcpu.h) */
+ 
+--- a/src/machine/m1audio.cpp
++++ b/src/machine/m1audio.cpp
+@@ -43,9 +43,18 @@
+ 	}
+ };
+ 
++#ifdef VR_NATIVE_SOUND
++extern "C" int vr_sound_matches(const unsigned char *, size_t);
++extern "C" int vr_sound_enabled;
++#endif
++
+ m1audio::m1audio(std::vector<uint8_t> &sndcpu, std::vector<uint8_t> &pcm1, std::vector<uint8_t> &pcm2)
+ 	: m_rom(sndcpu), m_pcm1_rom(pcm1), m_pcm2_rom(pcm2), m_ram(0x10000), m_ym(std::make_unique<ym_glue>())
+ {
++#ifdef VR_NATIVE_SOUND
++	m_native_sound = vr_sound_matches(sndcpu.data(), sndcpu.size());
++	vr_sound_enabled = m_native_sound;
++#endif
+ 	if (g_board) m68k_get_context(g_board->m_cpu_context.data());
+ 	m_pcm1.read_byte = [this](uint32_t a) -> uint8_t {
+ 		a &= 0x3fffff;
+@@ -81,6 +90,9 @@
+ void m1audio::activate()
+ {
+ 	if (g_board == this) return;
++#ifdef VR_NATIVE_SOUND
++	vr_sound_enabled = m_native_sound;
++#endif
+ 	if (g_board) m68k_get_context(g_board->m_cpu_context.data());
+ 	m68k_set_context(m_cpu_context.data());
+ 	g_board = this;
+--- a/src/machine/m1audio.h
++++ b/src/machine/m1audio.h
+@@ -90,6 +90,7 @@
+ 		uint32_t regs[17] = {};
+ 	};
+ 	std::vector<idle_loop> m_loops;
++	bool m_native_sound = false;
+ 	bool m_idle_skip = true;
+ 	uint64_t m_slice = 0;                  // m68k_execute calls so far
+ 	uint64_t m_changes = 0;                // the 68000's writes, and its reads that change something

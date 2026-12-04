@@ -1,0 +1,12 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -464,7 +464,8 @@
+ #ifdef __vita__
+ 	const VitaSoundBatch::Measurements &sound_work() const { return m_vita_sound.stats; }
+ 	void begin_vita_frame_sound(bool linked);
+-	void seal_linked_sound_frame() { m_vita_sound.finish_frame(true); }
++	void seal_linked_sound_frame(bool catchup = false) { m_vita_sound.finish_frame(true, catchup); }
++	unsigned vita_sound_worker_lines() const { return m_vita_sound.worker_lines(); }
+ 	bool overlap_vita_sound = false, defer_vita_sound_tail = false;
+ 	bool vita_sound_may_continue() const { return m_vita_sound.may_continue(); }
+ 	void seal_vita_sound() { m_vita_sound.seal(); }

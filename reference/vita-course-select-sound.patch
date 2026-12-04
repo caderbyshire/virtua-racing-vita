@@ -1,0 +1,11 @@
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -328,7 +328,7 @@
+ #ifdef __vita__
+ 	m_vita_sound.stats = {};
+ 	const unsigned phase = m_ram_b[0x1138];
+-	if ((phase == 0x12 || phase == 0x14) && m_audio && !m_scanline && !on_line && !on_instruction && !m_comm)
++	if ((phase == 0x10 || phase == 0x12 || phase == 0x14) && m_audio && !m_scanline && !on_line && !on_instruction && !m_comm)
+ 		m_vita_sound.begin(*m_audio, m_audio_out, m_uart_rx, m_uart_rx_left,
+ 			CYCLES_PER_LINE, UART_BYTE_CYCLES, CYCLES_PER_LINE * 1e6 / CPU_CLOCK, m_simulation_sample != nullptr);
+ 	struct finish_sound {

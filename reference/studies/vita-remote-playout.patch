@@ -1,0 +1,595 @@
+--- a/native/arcade/CMakeLists.txt
++++ b/native/arcade/CMakeLists.txt
+@@ -261,6 +261,13 @@
+         APPEND PROPERTY COMPILE_DEFINITIONS VR_GXM_STAGE_TRACE)
+     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" CONTENT "timed replay")
+     vr_package(vr-stock.vpk VRLT00004 "VR Stock Timing" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" stock-timing.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
++    set_property(SOURCE ${ROOT}/src/machine/model1.cpp APPEND PROPERTY COMPILE_DEFINITIONS VR_REMOTE_MOTION)
++    set_property(SOURCE ${VITA_VIDEO} APPEND PROPERTY COMPILE_DEFINITIONS VR_SCREEN_MOTION)
++    vr_package(vr-motion-buffer.vpk VRMT00008 "VR Remote Pose Buffer" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" source-playout.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" motion-trial.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
++    vr_package(vr-motion-auto.vpk VRMT00009 "VR Pose Buffer Auto Lap" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" auto-motion-lap.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" source-playout.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" motion-trial.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
++    vr_package(vr-motion-screen.vpk VRMT00007 "VR Screen Motion Trace" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" motion-trial.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
++    vr_package(vr-motion.vpk VRMT00001 "VR Remote Motion" FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
++    vr_package(vr-motion-stock.vpk VRMT00002 "VR Motion Stock Timing" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" stock-timing.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
+     vr_package(vr-two.vpk VRLT00002 "VR GXM Two Buffers" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" latency-stages.txt)
+     vr_package(vr-direct.vpk VRLT00005 "VR GXM Direct Vertices" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" latency-stages.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
+     vr_package(vr-three.vpk VRLT00003 "VR GXM Three Buffers" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" latency-stages.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" three-buffers.txt)
+--- a/native/arcade/main.cpp
++++ b/native/arcade/main.cpp
+@@ -12,6 +12,8 @@
+ #endif
+ #include "linked_play.h"
+ #include "latency_trace.h"
++#include "remote_motion.h"
++#include "remote_projection.h"
+ #if defined(VR_LINK_SOUND_AB) || defined(VR_LINK_SOUND_ORACLE)
+ #include "vita_link_sound.h"
+ #endif
+@@ -395,6 +397,12 @@
+             compare=true;
+         }
+     }
++#ifdef VR_ENHANCED_GXM
++    if (!want_link && !test && !demo_test && !compare && VitaEnhancedTrace::exists("app0:auto-motion-lap.txt")) {
++        want_link=link_test=link_pack=true;
++        test_host=2;
++    }
++#endif
+     if (FILE *preset=fopen("app0:baseline.txt","r")) {
+         char mode[32]{};
+         if (fgets(mode,sizeof(mode),preset) && strncmp(mode,"locked-30",9)==0) baseline_fps=30;
+@@ -765,6 +773,7 @@
+         samples.clear();
+     };
+     VitaReports reports;
++    RemoteMotionTrace remote_motion(reports);
+     VitaStalls stalls(reports,benchmark,solo_session,ARCADE_VERSION);
+     const auto finish_pending_audio=[&] {
+         const uint64_t start=vr_display_pacing.active ? SDL_GetTicksNS() : 0;
+@@ -823,6 +832,11 @@
+         sample_pad(*machine,fresh,link.cabinet.active() && (fresh.buttons&scores)==scores,graphics.controls,camera);
+     };
+     latency.stock=VitaEnhancedTrace::exists("app0:stock-timing.txt");
++    remote_draw.trial=VitaEnhancedTrace::exists("app0:motion-trial.txt");
++    remote_playout.enabled=VitaEnhancedTrace::exists("app0:source-playout.txt");
++    if (remote_playout.enabled) link.cabinet.remote_received=[](uint32_t frame,const m1comm::memory &memory) {
++        remote_playout.receive(frame,RemotePose::from_record(memory.data()+m1comm::block_start));
++    };
+     link.cabinet.study_transport=!latency.stock;
+     if (!latency.stock) link.before_tick=sample_live;
+     uint64_t interval_board=0;
+@@ -947,6 +961,10 @@
+                 draw_tick=!skip_boot && vr_half_rate_picture(&half_rate,(uint32_t)sceDisplayGetVcount(),&submit_after);
+                 machine->set_arcade_draw_next(draw_tick);
+             }
++            remote_draw.arm(link.cabinet.active() && (link.cabinet.host() || remote_playout.enabled) && link.cabinet.racers()==2 &&
++                graphics.enhanced_gxm && graphics.fps==60 && machine->work_ram()[0x1138]==0x14 &&
++                machine->read8(0x40d826)==2 && machine->read32(0x501320)==0x400d00);
++            remote_playout.arm(remote_playout.enabled && remote_draw.active);
+             ++f;
+             latency.start(f,!bench_pass && !compare && machine->work_ram()[0x1138]==0x14,link.cabinet.active(),menu_ns);
+             if (now>next_frame+3*frame_ns) next_frame=now;
+@@ -1008,6 +1026,7 @@
+                 if (leaving && sound_after_picture) finish_pending_audio();
+ #endif
+                 if (leaving || !link.advance(*machine)) {
++                    remote_motion.flush();
+ #ifdef VR_LINK_DRIVE_REPORT
+                     linked_pacing.interrupt();
+ #endif
+@@ -1034,6 +1053,10 @@
+ #ifdef VR_LINK_DRIVE_REPORT
+                 if (link.paused_during_step) linked_pacing.interrupt();
+ #endif
++                if (phase==0x14 && link.cabinet.host() && link.cabinet.racers()==2 &&
++                    machine->read8(0x40d826)==2 && link.cabinet.guest_applied_at()) {
++                    remote_motion.record(f,*machine,link.cabinet);
++                }
+                 ++linked_frames;
+                 if(link_test && phase==0x14) ++race_ticks;
+                 if(link_test && (linked_frames%180==0 || (race_ticks>0 && race_ticks%30==0))) {
+@@ -1380,6 +1403,7 @@
+ #else
+             constexpr bool waiting_calibration=false;
+ #endif
++            remote_projection.start(false);
+             if (!compare && graphics.fps==60 && machine->frame_number()) {
+ #ifdef VR_VITA_GXM_PRESENT
+                 if (present_enabled && machine->gpu3d_on() && !viewing_scores && !awaiting_picture &&
+@@ -1389,6 +1413,7 @@
+                     machine->set_gpu3d_target(true);
+ #ifdef VR_ENHANCED_GXM
+                     vr_enhanced_recording=enhanced;
++                    remote_projection.start(enhanced && remote_draw.active);
+ #endif
+                     const int result=machine->render_parts(moment,native_parts);
+ #ifdef VR_ENHANCED_GXM
+@@ -1630,6 +1655,11 @@
+             if (machine->m_g3.handed!=handed_before)
+                 vita_cpu_stages.record=uint64_t(machine->m_g3.rec_ms*1e6+0.5);
+ #endif
++            if (composed && present_enabled && enhanced && remote_projection.active) {
++                const auto latch=vr_screen_last_latch();
++                remote_projection.submit(reports,f,latch.serial,latch.refresh,last_picture);
++            }
++            remote_projection.active=false;
+             latency.picture(f);
+             if (bench_pass && !sanity) enhanced_trace.submit(phase,f,interval_steps,interval_board,vr_enhanced_model_ns,
+                 gpu ? gpu->enhanced_vertices_ns-vertex_before : 0,draw_finished-draw_started,
+@@ -1770,6 +1800,8 @@
+         latency.save(true);
+     }
+     if (link.cabinet.active()) sceClibPrintf("VR latency: reconstructed %llu intervening input ticks\n",link.cabinet.recovered_controls());
++    remote_motion.flush();
++    remote_projection.flush(reports);
+     stalls.finish();
+     if (!reports.finish()) {
+         sceClibPrintf("VR could not save all session reports\n");
+--- /dev/null
++++ b/native/arcade/remote_draw.h
+@@ -0,0 +1,58 @@
++#pragma once
++#include <algorithm>
++#include <bit>
++#include <cmath>
++#include <cstdint>
++
++// Filter only the remote model's longitudinal draw coordinate. Simulation,
++// collision and network state continue to use the position passed in as p.
++struct RemoteDraw {
++    struct Point { float x{}, z{}; };
++    bool active{}, trial{}, seen{}, have_heading{}, held{}, reversing{};
++    uint32_t tick{}, speed{}, draws{};
++    Point raw{}, shown{}, heading{};
++
++    static float dot(Point a, Point b) { return a.x*b.x+a.z*b.z; }
++
++    void arm(bool enable) {
++        active=enable;
++        if (!enable) seen=have_heading=held=reversing=false;
++    }
++
++    void sample(uint32_t now, Point p, uint32_t velocity) {
++        if (seen && now==tick) return;
++        const Point delta{p.x-raw.x,p.z-raw.z};
++        const float distance=std::hypot(delta.x,delta.z);
++        // One ordinary two-tick draw step in the captures was about 0.00872
++        // world units per km/h. Reset on a visibility cut, sudden speed change
++        // or relocation. The first two observations establish a direction.
++        const float nominal=0.00872f*velocity;
++        const bool regular=seen && now-tick==2 && speed>100 && velocity>100 &&
++            std::abs(float(velocity)-float(speed))<30.f && distance<3.6f*nominal;
++        const bool moving=distance>0.001f;
++        Point direction=moving ? Point{delta.x/distance,delta.z/distance} : heading;
++        const bool reverse_sample=regular && have_heading && !reversing && moving &&
++            distance<1.5f*nominal && dot(heading,direction)<-0.25f;
++        // Allow one draw to distinguish a close-contact correction from a
++        // real reversal. A second reversed sample immediately takes the raw pose.
++        if (reverse_sample) direction=heading;
++        const bool steady=regular && have_heading && dot(heading,direction)>0.97f;
++        if (steady) {
++            if (moving || !held) {
++                const Point previous{shown.x-p.x,shown.z-p.z};
++                const float along=dot(previous,direction);
++                float offset=std::clamp(0.75f*(along+nominal),-0.85f*nominal,0.85f*nominal);
++                if (reverse_sample && along>0 && along<1.6f*nominal) offset=std::max(offset,along);
++                shown={p.x+offset*direction.x,p.z+offset*direction.z};
++            }
++        } else shown=p;
++        held=steady && !moving;
++        reversing=reverse_sample;
++        if (moving || !regular) {
++            have_heading=regular && moving;
++            heading=have_heading ? direction : Point{};
++        }
++        raw=p; tick=now; speed=velocity; seen=true; ++draws;
++    }
++};
++inline RemoteDraw remote_draw;
+--- /dev/null
++++ b/native/arcade/remote_motion.h
+@@ -0,0 +1,60 @@
++#pragma once
++#include <array>
++#include <bit>
++#include <cstdio>
++#include <cstdint>
++#include "linked_play.h"
++#include "remote_draw.h"
++#include "remote_playout.h"
++#include "vita_reports.h"
++
++// Only the two-car host records the first race. Keep file I/O out of the cabinet tick.
++class RemoteMotionTrace {
++    struct Car {
++        float x, z;
++        uint32_t speed;
++        static Car read(model1 &m, uint32_t address) {
++            return {std::bit_cast<float>(m.read32(address+0x1e)),
++                    std::bit_cast<float>(m.read32(address+0x26)), m.read32(address+0x14)};
++        }
++    };
++    VitaReports &writer;
++    VitaReportText batch{};
++    unsigned last_tick{};
++    bool started{}, done{};
++public:
++    explicit RemoteMotionTrace(VitaReports &reports) : writer(reports) {}
++    void record(unsigned tick, model1 &m, const model1_lan &link) {
++        if (done) return;
++        const auto local=m.read32(0x501320);
++        constexpr uint32_t first=0x400d00, second=first+0x280;
++        if (local!=first && local!=second) return;
++        if (last_tick && tick!=last_tick+1) { flush(); done=true; return; }
++        if (!last_tick)
++            batch.print("tick,local_board,last_copy,peer_frame,local_record,lap,local_x,local_z,local_speed,peer_x,peer_z,peer_speed,draws,draw_tick,origin_x,origin_z,shown_x,shown_z,control_x,control_z,source_target,source_latest,source_lo,source_hi,source_held\n");
++        last_tick=tick;
++        const auto player=Car::read(m,local);
++        const auto peer=Car::read(m,local==first ? second : first);
++        auto shown=remote_draw.trial ? remote_draw.shown : remote_draw.raw;
++        const auto &choice=remote_playout.selected;
++        if (remote_playout.active) shown=choice.mark.valid ? RemoteDraw::Point{choice.pose.x,choice.pose.z} : remote_draw.raw;
++        batch.print("%u,%u,%u,%u,%u,%u,%.9g,%.9g,%u,%.9g,%.9g,%u,%u,%u,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.4f,%lld,%lld,%lld,%u\n",
++                    tick,uint32_t(m.link()->ticks()),uint32_t(link.guest_applied_at()),link.guest_frame(),
++                    local,unsigned(m.read8(local+0x70)),double(player.x),double(player.z),player.speed,
++                    double(peer.x),double(peer.z),peer.speed,remote_draw.draws,remote_draw.tick,
++                    double(remote_draw.raw.x),double(remote_draw.raw.z),double(shown.x),double(shown.z),
++                    double(remote_draw.shown.x),double(remote_draw.shown.z),choice.mark.position,
++                    (long long)choice.mark.latest,(long long)choice.mark.lo,(long long)choice.mark.hi,unsigned(choice.mark.under));
++        // Leave room for all eight floats and ten integers in the next row.
++        // The existing low-priority writer handles file opens, writes and closes.
++        if (sizeof(batch.bytes)-batch.size<450) flush();
++    }
++    void flush() {
++        if (!batch.size || done) return;
++        static constexpr char path[]="ux0:data/virtua-racing/remote-motion.csv";
++        static constexpr char temp[]="ux0:data/virtua-racing/remote-motion.tmp";
++        done=!writer.submit(path,started ? nullptr : temp,batch);
++        started=true;
++        batch.size=0;
++    }
++};
+--- /dev/null
++++ b/native/arcade/remote_projection.h
+@@ -0,0 +1,44 @@
++#pragma once
++#include "vita_reports.h"
++#include "remote_playout.h"
++#include <cstdint>
++
++// Single-threaded diagnostic around the Enhanced GXM main-viewport scene walk.
++struct RemoteProjection {
++    struct Car {
++        uint32_t polygon{};
++        int quality{};
++        float x{}, y{}, depth{}, linear_y{}, linear_depth{};
++    };
++    Car cars[2]{};
++    bool active{}, started{}, failed{};
++    int older{}, newer{};
++    float alpha{};
++    VitaReportText batch{};
++    void start(bool trace) {
++        active=trace;
++        cars[0]=cars[1]={};
++    }
++    void flush(VitaReports &reports) {
++        if (!batch.size || failed) return;
++        failed=!reports.submit("ux0:data/virtua-racing/remote-projection.csv",
++            started ? nullptr : "ux0:data/virtua-racing/remote-projection.tmp",batch);
++        started=true;
++        batch.size=0;
++    }
++    void submit(VitaReports &reports, unsigned tick, uint32_t serial, uint32_t refresh, uint64_t stamp) {
++        if (!active || failed) return;
++        if (!started && !batch.size) batch.print("tick,previous_latch,refresh,submit_ns,older,newer,alpha,local_poly,local_quality,local_x,local_y,local_depth,local_linear_y,local_linear_depth,peer_poly,peer_quality,peer_x,peer_y,peer_depth,peer_linear_y,peer_linear_depth,source_latest,source_a_lo,source_a_hi,source_b_lo,source_b_hi,source_target,queue_age_ticks,fallback_a,fallback_b\n");
++        batch.print("%u,%u,%u,%llu,%d,%d,%.9g",tick,serial,refresh,(unsigned long long)stamp,older,newer,double(alpha));
++        for (const Car &c : cars)
++            batch.print(",%u,%d,%.9g,%.9g,%.9g,%.9g,%.9g",c.polygon,c.quality,double(c.x),double(c.y),double(c.depth),double(c.linear_y),double(c.linear_depth));
++        const auto a=remote_playout.at(older),b=remote_playout.at(newer);
++        const double target=a.valid && b.valid ? std::lerp(a.position,b.position,double(alpha)) : -1;
++        const double age=a.valid && b.valid ? std::lerp(a.latest-a.position,b.latest-b.position,double(alpha)) : -1;
++        batch.print(",%lld,%lld,%lld,%lld,%lld,%.5f,%.5f,%d,%d\n",(long long)remote_playout.latest(),
++            (long long)a.lo,(long long)a.hi,(long long)b.lo,(long long)b.hi,target,age,
++            a.valid ? int(a.under) : -1,b.valid ? int(b.under) : -1);
++        if (sizeof(batch.bytes)-batch.size<520) flush(reports);
++    }
++};
++inline RemoteProjection remote_projection;
+--- /dev/null
++++ b/native/arcade/remote_playout.h
+@@ -0,0 +1,115 @@
++#pragma once
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++
++struct RemotePose {
++    float x{},y{},z{},height{};
++    // Parent road tilt, body pitch/yaw/roll and the secondary yaw used by FEFB8F.
++    std::array<uint16_t,6> angles{};
++    uint16_t detail{};
++    uint8_t car{};
++    bool same(const RemotePose &p) const {
++        return x==p.x && y==p.y && z==p.z && height==p.height &&
++               angles==p.angles && detail==p.detail && car==p.car;
++    }
++    static RemotePose from_record(const uint8_t *r) {
++        RemotePose p;
++        std::memcpy(&p.x,r+0x1e,4); std::memcpy(&p.y,r+0x22,4); std::memcpy(&p.z,r+0x26,4);
++        std::memcpy(&p.height,r+0x52,4);
++        constexpr unsigned offsets[]={0x2a,0x2e,0x4c,0x4e,0x50,0x6e};
++        for (unsigned i=0;i<6;++i) std::memcpy(&p.angles[i],r+offsets[i],2);
++        std::memcpy(&p.detail,r+0xb4,2); p.car=r[4];
++        return p;
++    }
++    static RemotePose blend(const RemotePose &a,const RemotePose &b,float t) {
++        RemotePose p=t<.5f ? a : b;
++        p.x=std::lerp(a.x,b.x,t); p.y=std::lerp(a.y,b.y,t); p.z=std::lerp(a.z,b.z,t);
++        p.height=std::lerp(a.height,b.height,t);
++        for (unsigned i=0;i<6;++i) {
++            const int32_t delta=int32_t((uint32_t(b.angles[i])-a.angles[i]+32768)&65535)-32768;
++            p.angles[i]=uint16_t(int32_t(a.angles[i])+std::lround(t*delta));
++        }
++        return p;
++    }
++};
++
++class RemotePlayout {
++    struct Entry { int64_t time{}; RemotePose pose{}; };
++    std::array<Entry,12> ring{};
++    size_t head{},count{};
++    uint32_t last_wire{},last_draw{};
++    int64_t last_time{};
++    unsigned phase{};
++    bool have_phase{},clock_ready{};
++    double cursor{};
++    const Entry &back(size_t n=0) const { return ring[(head+ring.size()-1-n)%ring.size()]; }
++    void clear() { head=count=0; have_phase=clock_ready=false; selected={}; }
++public:
++    // The local scene tick identifies the source timeline represented by a whole display list.
++    struct Mark { int64_t latest{},lo{},hi{}; double position{}; uint32_t local{}; bool valid{},under{}; };
++    struct Choice { RemotePose pose{}; Mark mark{}; } selected;
++    std::array<Mark,32> history{};
++    bool enabled{},active{};
++    void arm(bool on) {
++        if (!on && active) { clear(); history={}; }
++        active=on;
++    }
++    void receive(uint32_t frame,const RemotePose &p) {
++        if (!active || !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
++            !std::isfinite(p.height)) return;
++        const int32_t advance=int32_t(frame-last_wire);
++        if (count && advance<=0) return;
++        if (count && (advance>120 || back().pose.car!=p.car)) { clear(); history={}; }
++        const int64_t stamp=count ? last_time+advance : int64_t(frame);
++        const bool changed=count && !p.same(back().pose);
++        if (changed && advance==1) { phase=frame&1; have_phase=true; }
++        // A later repeat of the same moving pose on the other V-blank is not
++        // another movement key. True stationary native updates still carry time.
++        int64_t time=have_phase ? stamp-((frame-phase)&1u) : stamp;
++        last_time=stamp; last_wire=frame;
++        if (count && time<=back().time) {
++            if (changed && time==back().time) ring[(head+ring.size()-1)%ring.size()].pose=p;
++            return;
++        }
++        if (count && !changed && time-back().time<2) return;
++        ring[head]={time,p}; head=(head+1)%ring.size(); count=std::min(count+1,ring.size());
++    }
++    bool choose(uint32_t local,uint8_t car) {
++        if (!active || count<2 || !have_phase || back().pose.car!=car) { selected={}; return false; }
++        if (clock_ready && last_draw==local) return selected.mark.valid;
++        const unsigned elapsed=local-last_draw;
++        if (!clock_ready || elapsed>12) cursor=last_time-2.;
++        else {
++            // Advance on the cabinet clock. Correct persistent clock lead gently;
++            // individual Wi-Fi arrivals do not reset the interpolation fraction.
++            const double next=cursor+elapsed;
++            const double reserve=double(last_time)-next;
++            const double adjust=reserve>3. ? std::min(.125*elapsed,reserve-3.) :
++                                reserve<1. ? -std::min(.125*elapsed,1.-reserve) : 0.;
++            cursor=next+adjust;
++            if (last_time-cursor>10.) cursor=last_time-2.;
++        }
++        const bool under=cursor>back().time;
++        cursor=std::clamp(cursor,double(back(count-1).time),double(back().time));
++        size_t j=0;
++        while (j+1<count && back(j).time>cursor) ++j;
++        const Entry &lo=back(j), &hi=(lo.time==cursor || j==0) ? lo : back(j-1);
++        const float t=hi.time==lo.time ? 0.f : float((cursor-lo.time)/(hi.time-lo.time));
++        // Discontinuities retain an authentic endpoint instead of crossing the track.
++        const float dx=hi.pose.x-lo.pose.x,dy=hi.pose.y-lo.pose.y,dz=hi.pose.z-lo.pose.z;
++        const bool cut=hi.time-lo.time>6 || dx*dx+dy*dy+dz*dz>24.f*24.f;
++        selected.pose=cut ? lo.pose : RemotePose::blend(lo.pose,hi.pose,t);
++        selected.mark={last_time,lo.time,hi.time,cut ? double(lo.time) : cursor,local,true,under};
++        history[local%history.size()]=selected.mark;
++        last_draw=local; clock_ready=true; return true;
++    }
++    Mark at(uint32_t local) const {
++        const auto &m=history[local%history.size()];
++        return m.valid && m.local==local ? m : Mark{};
++    }
++    int64_t latest() const { return last_time; }
++};
++inline RemotePlayout remote_playout;
+--- a/reference/model1-recomps/src/host/model1_lan.h
++++ b/reference/model1-recomps/src/host/model1_lan.h
+@@ -38,6 +38,7 @@
+ 			std::any_of(members.begin(), members.end(), [](const auto &m) { return m.gone; }))
+ 			return session.fail("Invalid or disconnected LAN cabinet roster.");
+ 		m_player = 0;
++		m_guest_frame = m_guest_applied_at = 0;
+ 		m_count = int(members.size());
+ 		m_send_extra = false;
+ 		m_extra = {};
+@@ -79,6 +80,10 @@
+         return true;
+     }
+     unsigned long long recovered_controls() const { return m_recovered_controls; }
++    // Receiver-side trace for the two-cabinet Vita-host study.
++    uint32_t guest_frame() const { return m_guest_frame; }
++    uint64_t guest_applied_at() const { return m_guest_applied_at; }
++    void (*remote_received)(uint32_t,const m1comm::memory &) = nullptr;
+     bool study_transport=true;
+ 	bool update(lan_session &session, uint64_t now, model1 &machine)
+ 	{
+@@ -184,6 +189,8 @@
+ 			const bool has_extra = bytes.size() == model1_link::PACKET_SIZE + race_data{}.size();
+ 			const auto packet = std::span(bytes).first(has_extra ? model1_link::PACKET_SIZE : bytes.size());
+ 			if (m_peers[i].take(packet)) {
++                if (remote_received && m_count==2 && m_wire_phase==0x14 && m_peers[i].memory()[4])
++                    remote_received(m_peers[i].frame(),m_peers[i].memory());
+                 m_received_inputs[i]=is_delta ? history : model1_link::delta::history{};
+                 const uint32_t advance=m_peers[i].frame()-previous_frame;
+                 if (is_delta && had_packet && advance>1 && advance<=history.count)
+@@ -255,7 +262,12 @@
+ 				m1comm::copy_transmit(m_peers[i].memory(), m_snapshots[i]);
+ 			}
+ 		}
++		const auto preceding_tick = board->ticks();
+ 		board->tick_group(unsigned(m_player), m_snapshots);
++		if (m_count == 2 && host() && connected(1) && m_snapshots[1][4] && board->ticks() != preceding_tick) {
++			m_guest_frame = m_peers[1].frame();
++			m_guest_applied_at = board->ticks();
++		}
+ 		m_running = true;
+ 	}
+ 	void run_frame(model1 &machine)
+@@ -287,6 +299,8 @@
+ 		m_step_started = now;
+ 		m_next_publish = 0;
+ 	}
++	uint32_t m_guest_frame{};
++	uint64_t m_guest_applied_at{};
+ 	int m_player = 0, m_count = 0;
+ 	unsigned m_max_lead = 0;
+ 	std::array<uint32_t,m1comm::max_cabinets> m_block_cursors{};
+--- a/reference/model1-recomps/src/machine/model1.cpp
++++ b/reference/model1-recomps/src/machine/model1.cpp
+@@ -7,6 +7,10 @@
+ #include <optional>
+ #include <unordered_map>
+ #include "model1.h"
++#ifdef VR_REMOTE_MOTION
++#include "remote_draw.h"
++#include "remote_playout.h"
++#endif
+ #ifdef VR_GXM_STAGE_TRACE
+ #include "vita_enhanced_cost.h"
+ #endif
+@@ -920,6 +924,26 @@
+ 
+ uint16_t model1::read16(uint32_t a)
+ {
++#ifdef VR_REMOTE_MOTION
++    constexpr uint32_t peer_record=0x400f80;
++    if (remote_playout.active && a-peer_record<=0xb4 && m_maincpu.reg(19)==peer_record &&
++        remote_playout.selected.mark.valid && remote_playout.selected.mark.local==m_frame) {
++        const auto &p=remote_playout.selected.pose;
++        switch (m_maincpu.pc()) {
++        case 0xfefc4f: if (a==peer_record+0x2a) return p.angles[0]; break;
++        case 0xfefc5c: if (a==peer_record+0x2e) return p.angles[1]; break;
++        case 0xfefc1f: case 0xfefc69: case 0xfefcc9:
++            if (a==peer_record+0x4c) return p.angles[2];
++            break;
++        case 0xfefbae: if (a==peer_record+0x4e) return p.angles[3]; break;
++        case 0xfefc2c: case 0xfefc79: case 0xfefcd6:
++            if (a==peer_record+0x50) return p.angles[4];
++            break;
++        case 0xfefbb2: if (a==peer_record+0x6e) return p.angles[5]; break;
++        case 0xfefcfe: if (a==peer_record+0xb4) return p.detail; break;
++        }
++    }
++#endif
+ #ifdef VR_VITA_RAM_WORDS
+ 	const uint32_t pc = m_maincpu.pc();
+ 	if (!m_gameplay.read_value || pc < m_gameplay.read_pc_first || pc > m_gameplay.read_pc_last) {
+@@ -959,6 +983,36 @@
+ 	else
+ #endif
+ 		value = read16(a) | (uint32_t(read16(a + 2)) << 16);
++#ifdef VR_REMOTE_MOTION
++    // FEFB8F draws another car. Its X/Z translation feeds the whole model,
++    // including wheels; ordinary game, contact and link-board reads bypass it.
++    constexpr uint32_t guest = 0x400f80;
++    if (remote_draw.active && a-guest<=0x52 && m_maincpu.reg(19)==guest) {
++        if (a==guest+0x1e && m_maincpu.pc()==0xfefb9f) {
++            float z;
++            uint32_t speed;
++            std::memcpy(&z,m_ram_a.data()+(guest-0x400000)+0x26,4);
++            std::memcpy(&speed,m_ram_a.data()+(guest-0x400000)+0x14,4);
++            remote_draw.sample(uint32_t(m_frame),{std::bit_cast<float>(value),z},speed);
++            if (remote_playout.active) {
++                if (remote_playout.choose(uint32_t(m_frame),m_ram_a[guest-0x400000+4]))
++                    return std::bit_cast<uint32_t>(remote_playout.selected.pose.x);
++            } else if (remote_draw.trial) return std::bit_cast<uint32_t>(remote_draw.shown.x);
++        } else if (remote_playout.active) {
++            const auto &choice=remote_playout.selected;
++            if (choice.mark.valid && choice.mark.local==m_frame) {
++                const uint32_t pc=m_maincpu.pc();
++                if (a==guest+0x22 && pc==0xfefba4) return std::bit_cast<uint32_t>(choice.pose.y);
++                if (a==guest+0x26 && pc==0xfefba9) return std::bit_cast<uint32_t>(choice.pose.z);
++                if (a==guest+0x52 && (pc==0xfefc0e || pc==0xfefcb8))
++                    return std::bit_cast<uint32_t>(choice.pose.height);
++            }
++        } else if (a==guest+0x26 && m_maincpu.pc()==0xfefba9 &&
++                   remote_draw.trial && remote_draw.seen && remote_draw.tick==m_frame) {
++            return std::bit_cast<uint32_t>(remote_draw.shown.z);
++        }
++    }
++#endif
+ 	if (a >= m_gameplay.read32_watch && a <= std::max(m_gameplay.read32_watch, m_gameplay.read32_watch_end) &&
+ 		m_gameplay.read32_value)
+ 		return m_gameplay.read32_value(m_maincpu.pc(), a, value);
+--- a/reference/model1-recomps/src/machine/model1_video.cpp
++++ b/reference/model1-recomps/src/machine/model1_video.cpp
+@@ -1,3 +1,6 @@
++#ifdef VR_SCREEN_MOTION
++#include "remote_projection.h"
++#endif
+ #include "model1.h"
+ #include "android_frame_trace.h"
+ 
+@@ -1686,6 +1689,40 @@
+ 			if (crew) { grid->crew_ns+=elapsed; ++grid->crew; }
+ 		}
+ 	} object_sample{grid,crew_member,grid ? trace_ns() : 0};
++#endif
++#ifdef VR_SCREEN_MOTION
++    if (remote_projection.active && !m_probing && m_replaying && m_view->x2-m_view->x1>240 &&
++        (owner==0x400d00 || owner==0x400f80)) {
++        auto &car=remote_projection.cars[owner==0x400f80];
++        // Select the detailed body or the complete low-detail model; identify
++        // every sample by polygon so a mesh change cannot masquerade as motion.
++        const unsigned body=read32(owner+0xac), far=read32(owner+0xa8);
++        const int quality=body && read32(body)==poly_adr ? 3 : far && read32(far)==poly_adr ? 2 : 1;
++        if (quality>car.quality) {
++            point_t origin{};
++            m_view->transform_point(&origin);
++            if (origin.z>.01f) {
++                m_view->project_point(&origin);
++                car={poly_adr,quality,origin.fx,origin.fy,origin.z,0,0};
++                if (m_replay_slot>=0 && size_t(m_replay_slot)<m_blend_ok.size() && m_blend_ok[m_replay_slot]) {
++                    const auto &a=m_blend_from[m_replay_slot], &b=m_blend_to[m_replay_slot];
++                    const float x=a[9]+m_alpha*(b[9]-a[9])+m_view->vxx;
++                    const float y=a[10]+m_alpha*(b[10]-a[10])+m_view->vyy;
++                    const float z=a[11]+m_alpha*(b[11]-a[11])+m_view->vzz;
++                    point_t linear{};
++                    linear.x=m_view->ayyc*x-m_view->ayys*z;
++                    linear.z=m_view->ayys*x+m_view->ayyc*z;
++                    linear.y=y;
++                    if (linear.z>.01f) {
++                        m_view->project_point(&linear);
++                        car.linear_y=linear.fy; car.linear_depth=linear.z;
++                    }
++                }
++                remote_projection.older=m_logic[0].frame; remote_projection.newer=m_logic[1].frame;
++                remote_projection.alpha=m_alpha;
++            }
++        }
++    }
+ #endif
+ 	const uint32_t object_texture = tex_adr, object_polygon = poly_adr, object_size = size;
+ 	auto invalid = [&](const char *reason, uint32_t polygon) {

@@ -1,0 +1,110 @@
+--- a/src/machine/s24tile.h
++++ b/src/machine/s24tile.h
+@@ -300,6 +300,62 @@
+ 			draw_rect(map, dest, mask, layer & 1, 0, map & 1, sx, sy, 0, y, cut, end);
+ 			if (cut < 496) draw_rect(map, dest, mask, layer & 1, 0, map & 1, 0, sy, cut, y, 496, end);
+ 			y = end;
++		}
++	}
++
++	// The cabinet selects exactly one source for each pixel of the two
++	// opaque layers. Paint each run directly, including disabled windows.
++	void paint_cabinet_backdrop(bitmap_rgb32 &bitmap, uint32_t clear) const
++	{
++		const unsigned scroll[2] = {tile_ram[0x5002], tile_ram[0x5003]};
++		const unsigned vertical[2] = {tile_ram[0x5006], tile_ram[0x5007]};
++		const unsigned mode = (vertical[0] >> 13) & 3;
++		if ((vertical[0] & 0x8000) && (mode || (vertical[1] & 0x8000))) {
++			bitmap.fill(clear);
++			return;
++		}
++		for (unsigned y = 0; y < 384; ++y) {
++			unsigned h[2];
++			for (unsigned i = 0; i < 2; ++i)
++				h[i] = scroll[i] & 0x8000 ? tile_ram[0x4400 + 512*i + y] : scroll[i];
++			uint32_t *dst = &bitmap.pix(y);
++			const auto put = [&](unsigned map, unsigned x, unsigned end) {
++				if (x == end) return;
++				const unsigned position = mode ? 0 : map;
++				if (vertical[position] & 0x8000) {
++					std::fill(dst+x, dst+end, clear);
++					return;
++				}
++				const unsigned sy = (vertical[position] + y) & 511;
++				const unsigned sx = (x - h[position]) & 511;
++				const uint32_t *src = m_backdrop_rgb[map].data() + 512*sy;
++				const unsigned first = std::min(end-x, 512-sx);
++				std::copy_n(src+sx, first, dst+x);
++				if (first < end-x) std::copy_n(src, end-x-first, dst+x+first);
++			};
++			if (mode == 1) {
++				const unsigned cut = -vertical[0];
++				put(unsigned(!(cut & 512)) ^ unsigned(y >= (cut & 511)), 0, 496);
++			} else if (mode) {
++				const unsigned cut = std::min(496u, h[0] & 511);
++				const unsigned first = !(h[0] & 512);
++				put(first, 0, cut);
++				put(first ^ 1, cut, 496);
++			} else {
++				// One window bit selects a run of eight panel-source pixels.
++				for (unsigned word = 0; word < 4; ++word) {
++					const unsigned end = std::min(496u, 128*(word+1));
++					uint16_t mask = tile_ram[0x6800 + 4*y + word];
++					for (unsigned x = 128*word; x < end;) {
++						const unsigned map = mask >> 15;
++						const unsigned run = map ? std::countl_one(mask) : std::countl_zero(mask);
++						const unsigned next = std::min(end, x+8*run);
++						put(map, x, next);
++						mask = uint16_t(unsigned(mask) << run);
++						x = next;
++					}
++				}
++			}
+ 		}
+ 	}
+ 
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -1940,8 +1940,24 @@
+ 		m_tiles_updated = m_frame;
+ 		m_work.tiles_ns += trace_ns() - t0;
+ 	}
++	bool native_backdrop = false;
++#if defined(__vita__) || defined(VR_VITA_TILES)
++	static const bool skip_tiles = getenv("M1_TILE_SKIP") != nullptr;
++	if (!m_parts && !m_reference_tiles && !skip_tiles && !m_ext && m_scale == 1 &&
++		!m_free_cam && !m_tile_slide_interpolating && !m_tiles.m_coord &&
++		cliprect.min_x == 0 && cliprect.max_x == SCREEN_W-1 &&
++		cliprect.min_y == 0 && cliprect.max_y == SCREEN_H-1 &&
++		bitmap.width() == SCREEN_W && bitmap.height() == SCREEN_H &&
++		(m_ram_b[0x1138] == 0x12 || m_ram_b[0x1138] == 0x14)) {
++		std::array<float, SCREEN_H> rows;
++		native_backdrop = !smooth_tile_slide(4, rows) && !smooth_tile_slide(6, rows);
++	}
++#endif
+ 	if (m_parts) parts_begin(bitmap);                // the GPU fills it, and the 3D goes over nothing
+-	else { bitmap.fill(m_pens[0], cliprect); m_bitmap_whole = true; }
++	else {
++		if (!native_backdrop) bitmap.fill(m_pens[0], cliprect);
++		m_bitmap_whole = true;
++	}
+ 	static const bool log_scroll = getenv("M1_LOG_SCROLL") != nullptr;
+ 	if (log_scroll)
+ 		fprintf(stderr, "frame %llu tm2 h %04x v %04x tm3 h %04x v %04x ctrl %04x %04x\n", (unsigned long long)m_frame,
+@@ -1987,8 +2003,14 @@
+ 	static const bool no_polys = getenv("M1_NO_POLYS") != nullptr;   // debug: the 2D layers alone
+ 	const bool g3 = gpu3d_on() && !no_polys;   // the 3D on the GPU (gpu3d_end), else the CPU's
+ 	const auto layers_below = [&] {
+-		draw_tiles(bitmap, cliprect, 6, segas24_tile::DRAW_OPAQUE);
+-		draw_tiles(bitmap, cliprect, 4, segas24_tile::DRAW_OPAQUE);
++#if defined(__vita__) || defined(VR_VITA_TILES)
++		if (native_backdrop) m_tiles.paint_cabinet_backdrop(bitmap, m_pens[0]);
++		else
++#endif
++		{
++			draw_tiles(bitmap, cliprect, 6, segas24_tile::DRAW_OPAQUE);
++			draw_tiles(bitmap, cliprect, 4, segas24_tile::DRAW_OPAQUE);
++		}
+ 		if (m_screen_now && m_parts) {
+ 			// its painted sides, as an image of their own over the backdrop (KEY between them)
+ 			if (m_sides.width() != bitmap.width() || m_sides.height() != bitmap.height()) {

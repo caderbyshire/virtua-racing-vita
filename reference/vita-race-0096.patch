@@ -1,0 +1,189 @@
+--- a/src/machine/model1_interp.cpp
++++ b/src/machine/model1_interp.cpp
+@@ -1875,10 +1875,11 @@
+ 
+ void model1::blend_slots(const logic_frame &a, const logic_frame &b, double alpha)
+ {
+-	m_blend.assign(b.slots.size(), {});
++	// A valid slot writes all three matrices before setting its validity bit.
++	m_blend.resize(b.slots.size());
+ 	m_blend_ok.assign(b.slots.size(), 0);
+-	m_blend_from.assign(b.slots.size(), {});
+-	m_blend_to.assign(b.slots.size(), {});
++	m_blend_from.resize(b.slots.size());
++	m_blend_to.resize(b.slots.size());
+ 	m_blend_light.assign(b.slots.size(), {});
+ 	m_extra_pair.assign(b.slots.size(), {});
+ 	m_extra_from.assign(b.slots.size(), nullptr);
+@@ -2278,9 +2279,9 @@
+ 	const glm::mat4 ia = glm::affineInverse(ca), ib = glm::affineInverse(cb);
+ 	const glm::mat3 turn = glm::mat3(cb) * glm::transpose(glm::mat3(ca));
+ 	const float angle = std::acos(std::clamp((turn[0][0] + turn[1][1] + turn[2][2] - 1) / 2, -1.0f, 1.0f));
+-	const float jump = glm::length(glm::vec3(ib[3]) - glm::vec3(glm::affineInverse(ca)[3]));
++	const float jump = glm::length(glm::vec3(ib[3]) - glm::vec3(ia[3]));
+ 	// (camera_swings: a swing smooth_turn carried on from a, b's list before it, isn't one)
+-	m_blend_cut = camera_cut(ca, cb, m_video->camera_cut_distance) && !(m_video->camera_swings && b.turn_age == 2 &&
++	m_blend_cut = (angle > glm::radians(25.0f) || jump > m_video->camera_cut_distance) && !(m_video->camera_swings && b.turn_age == 2 &&
+ 		((&a == &m_logic[0] && &b == &m_logic[1]) || (&a == &m_logic_prev && &b == &m_logic[0])));
+ 	auto first = [](const slot &sl) { return sl.polys.empty() ? 0u : sl.polys[0]; };
+ 	const std::vector<uint32_t> &overlays = m_video->foreground_objects;
+@@ -2298,40 +2299,54 @@
+ 		match.assign(ny, -1);
+ 		view.assign(ny, glm::mat4(1));
+ 		known.assign(ny, 0);
+-		const owners_t ox = by_owner(x), oy = by_owner(y);
+-		for (const auto &[owner, ys] : oy) {
+-			auto it = ox.find(owner);
+-			if (it == ox.end()) continue;
+-			const std::vector<size_t> &xs = it->second;
+-			if (owner >= 2 && xs.size() == ys.size()) {
+-				for (size_t k = 0; k < ys.size(); k++) match[ys[k]] = int(xs[k]);
+-				continue;
+-			}
+-			std::unordered_map<uint32_t, std::vector<size_t>> models;
+-			for (size_t q : xs) models[first(x.slots[q])].push_back(q);
+-			std::unordered_map<uint32_t, size_t> nth;
+-			for (size_t i : ys) {
+-				const uint32_t f = first(y.slots[i]);
+-				auto m = models.find(f);
+-				const size_t k = nth[f]++;
+-				if (m != models.end() && k < m->second.size()) match[i] = int(m->second[k]);
+-			}
+-		}
+-		// a screen-space overlay (the SEGA logo): its own copy in the older list, whichever record
+-		// drew it (the game hands it from one to another)
+-		// Inset models use their own camera, even when their writer carries a world record.
+-		auto overlay_key = [&](const slot &sl) { return uint64_t(sl.screen_space) << 32 | first(sl); };
+-		std::unordered_map<uint64_t, std::vector<size_t>> shown;
+-		for (size_t q = 0; q < x.slots.size(); q++) if (overlay(x.slots[q])) shown[overlay_key(x.slots[q])].push_back(q);
+-		std::unordered_map<uint64_t, size_t> nth_shown;
+-		for (size_t i = 0; i < ny; i++) {
+-			if (!overlay(y.slots[i])) continue;
+-			const uint64_t f = overlay_key(y.slots[i]);
+-			auto m = shown.find(f);
+-			const size_t k = nth_shown[f]++;
+-			match[i] = m != shown.end() && k < m->second.size() ? int(m->second[k]) : -1;
++		const owners_t oy = by_owner(y);
++		// Equal owner, first-model and overlay sequences give exactly the same
++		// ordinal matches, including repeated models on the same car.
++		const bool same_layout = x.slots.size() == ny &&
++			std::equal(x.slots.begin(), x.slots.end(), y.slots.begin(), [&](const slot &old, const slot &now) {
++				return old.owner == now.owner && old.screen_space == now.screen_space &&
++					old.polys.empty() == now.polys.empty() && first(old) == first(now);
++			});
++		if (same_layout) {
++			for (size_t i = 0; i < ny; ++i)
++				if (!y.slots[i].polys.empty() || y.slots[i].screen_space) match[i] = int(i);
++		} else {
++			const owners_t ox = by_owner(x);
++			for (const auto &[owner, ys] : oy) {
++				auto it = ox.find(owner);
++				if (it == ox.end()) continue;
++				const std::vector<size_t> &xs = it->second;
++				if (owner >= 2 && xs.size() == ys.size()) {
++					for (size_t k = 0; k < ys.size(); k++) match[ys[k]] = int(xs[k]);
++					continue;
++				}
++				std::unordered_map<uint32_t, std::vector<size_t>> models;
++				for (size_t q : xs) models[first(x.slots[q])].push_back(q);
++				std::unordered_map<uint32_t, size_t> nth;
++				for (size_t i : ys) {
++					const uint32_t f = first(y.slots[i]);
++					auto m = models.find(f);
++					const size_t k = nth[f]++;
++					if (m != models.end() && k < m->second.size()) match[i] = int(m->second[k]);
++				}
++			}
++			// a screen-space overlay (the SEGA logo): its own copy in the older list, whichever record
++			// drew it (the game hands it from one to another)
++			// Inset models use their own camera, even when their writer carries a world record.
++			auto overlay_key = [&](const slot &sl) { return uint64_t(sl.screen_space) << 32 | first(sl); };
++			std::unordered_map<uint64_t, std::vector<size_t>> shown;
++			for (size_t q = 0; q < x.slots.size(); q++) if (overlay(x.slots[q])) shown[overlay_key(x.slots[q])].push_back(q);
++			std::unordered_map<uint64_t, size_t> nth_shown;
++			for (size_t i = 0; i < ny; i++) {
++				if (!overlay(y.slots[i])) continue;
++				const uint64_t f = overlay_key(y.slots[i]);
++				auto m = shown.find(f);
++				const size_t k = nth_shown[f]++;
++				match[i] = m != shown.end() && k < m->second.size() ? int(m->second[k]) : -1;
++			}
+ 		}
+ 		const glm::mat4 cx = camera(x), iy = glm::affineInverse(camera(y)), ix = glm::affineInverse(cx);
++		const glm::mat4 older_camera = cx * iy;
+ 		std::unordered_map<uint32_t, int> uses;      // each model's parts in both lists
+ 		for (const slot &sl : x.slots) if (!sl.polys.empty()) uses[sl.polys[0]]++;
+ 		for (const slot &sl : y.slots) if (!sl.polys.empty()) uses[sl.polys[0]]++;
+@@ -2353,7 +2368,7 @@
+ 				// drawn without the camera (the SEGA logo, which the game draws as it draws the track).
+ 				// A model drawn once in each list that came nearer from its older copy than the
+ 				// camera's move brings it is one too, moving on screen (the GOAL flying in)
+-				view[i] = cx * iy * to_mat(sy.mat);
++				view[i] = older_camera * to_mat(sy.mat);
+ 				known[i] = 1;
+ 				if (match[i] >= 0) {
+ 					const glm::vec3 at(sy.mat[9], sy.mat[10], sy.mat[11]);
+@@ -2374,11 +2389,18 @@
+ 		for (const auto &[owner, ys] : oy) {
+ 			if (owner < 2) continue;
+ 			int lead = -1;
+-			for (size_t i : ys) if (match[i] >= 0 && !overlay(y.slots[i])) { lead = int(i); break; }
+-			if (lead < 0) continue;
++			bool needs_pose = false;
++			for (size_t i : ys) {
++				if (overlay(y.slots[i])) continue;
++				if (match[i] < 0) needs_pose = true;
++				else if (lead < 0) lead = int(i);
++				if (needs_pose && lead >= 0) break;
++			}
++			if (!needs_pose || lead < 0) continue;
+ 			// the record's move in the world, taken back from the newer part's place
+ 			const glm::mat4 back = ix * view[lead] * glm::affineInverse(iy * to_mat(y.slots[lead].mat));
+-			for (size_t i : ys) if (match[i] < 0 && !overlay(y.slots[i])) { view[i] = cx * back * iy * to_mat(y.slots[i].mat); known[i] = 1; }
++			const glm::mat4 from_newer = cx * back * iy;
++			for (size_t i : ys) if (match[i] < 0 && !overlay(y.slots[i])) { view[i] = from_newer * to_mat(y.slots[i].mat); known[i] = 1; }
+ 		}
+ 	};
+ 	// Matching the draw records depends only on the two captured lists. The
+--- a/src/machine/m1audio.cpp
++++ b/src/machine/m1audio.cpp
+@@ -9,6 +9,8 @@
+ 
+ namespace {
+ m1audio *g_board;
++m1audio *watch_owner;
++bool watch_enabled;
+ constexpr double CPU_HZ = 10000000.0;      // 20 MHz / 2
+ constexpr double YM_HZ = 8000000.0;        // 16 MHz / 2
+ }
+@@ -91,7 +93,11 @@
+ 	m_dsb = std::make_unique<dsbz80>(cpu_rom, mpeg_rom);
+ }
+ 
+-m1audio::~m1audio() { if (g_board == this) g_board = nullptr; }
++m1audio::~m1audio()
++{
++	if (g_board == this) g_board = nullptr;
++	if (watch_owner == this) watch_owner = nullptr;
++}
+ 
+ void m1audio::activate()
+ {
+@@ -137,6 +143,7 @@
+ 
+ void m1audio::find_idle_loops()
+ {
++	if (watch_owner == this) watch_owner = nullptr;
+ 	m_loops.clear();
+ 	const size_t end = std::min<size_t>(m_rom.size(), M68K_WATCH_LIMIT) & ~size_t(1);
+ 	auto w16 = [&](size_t a) { return uint32_t(m_rom[a] << 8 | m_rom[a + 1]); };
+@@ -169,6 +176,9 @@
+ void m1audio::watch_loops()
+ {
+ 	static std::vector<uint32_t> watched;   // (the boards of linked cabinets take turns)
++	if (watch_owner == this && watch_enabled == m_idle_skip) return;
++	watch_owner = this;
++	watch_enabled = m_idle_skip;
+ 	for (uint32_t pc : watched) m68k_watch[pc >> 1] = 0;
+ 	watched.clear();
+ 	if (!m_idle_skip) return;

@@ -1,0 +1,51 @@
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -327,7 +327,7 @@
+ #endif
+ #ifdef __vita__
+ 	const unsigned phase = m_ram_b[0x1138];
+-	const bool batch_sound = (phase == 0x10 || phase == 0x12 || phase == 0x14) &&
++	const bool batch_sound = (phase == 0x03 || phase == 0x07 || phase == 0x10 || phase == 0x12 || phase == 0x14) &&
+ 		m_audio && !m_scanline && !on_line && !on_instruction && !m_comm;
+ 	if (!(batch_sound && overlap_vita_sound && !m_simulation_sample && m_vita_sound.continue_frame())) {
+ 		m_vita_sound.end();
+@@ -1981,7 +1981,8 @@
+ 		cliprect.min_x == 0 && cliprect.max_x == SCREEN_W-1 &&
+ 		cliprect.min_y == 0 && cliprect.max_y == SCREEN_H-1 &&
+ 		bitmap.width() == SCREEN_W && bitmap.height() == SCREEN_H &&
+-		(m_ram_b[0x1138] == 0x10 || m_ram_b[0x1138] == 0x12 || m_ram_b[0x1138] == 0x14)) {
++		(m_ram_b[0x1138] == 0x03 || m_ram_b[0x1138] == 0x07 || m_ram_b[0x1138] == 0x10 ||
++		 m_ram_b[0x1138] == 0x12 || m_ram_b[0x1138] == 0x14)) {
+ 		std::array<float, SCREEN_H> rows;
+ 		native_backdrop = !smooth_tile_slide(4, rows) && !smooth_tile_slide(6, rows);
+ 	}
+@@ -2107,7 +2108,7 @@
+ 	const auto mode = m_ram_b[0x1138];
+ 	bool background = !no_overlap && !no_polys && !m_parts &&
+ 		m_scale == 1 && !m_ext && !m_free_cam && !m_edge_aa && !m_tile_slide_interpolating &&
+-		(mode == 0x12 || mode == 0x14);
++		(mode == 0x03 || mode == 0x07 || mode == 0x12 || mode == 0x14);
+ 	if (background) {
+ 		std::array<float, SCREEN_H> rows;
+ 		for (int layer : {6, 4, 2, 0})
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -1666,7 +1666,7 @@
+ #if defined(__vita__) && defined(VR_NATIVE_MESH)
+ 	// Sample each submitted object's total once. The five grid records come
+ 	// from the original pit crew matrix writer (FF85D8, record register R25).
+-	auto *grid = vita_draw.requested && m_ram_b[0x1138]==0x12 ? &vita_draw.grid : nullptr;
++	auto *grid = vita_draw.requested && (m_ram_b[0x1138]==0x03 || m_ram_b[0x1138]==0x12) ? &vita_draw.grid : nullptr;
+ 	const bool crew_member=owner>=0x404580 && owner<=0x404f80 && (owner-0x404580)%0x280==0;
+ 	struct sample_object {
+ 		drawing_sample::grid_geometry *grid;
+@@ -2000,7 +2000,8 @@
+ 	};
+ #endif
+ #if defined(VR_NATIVE_MESH) && (defined(__vita__) || defined(VR_VITA_PROJECTION_QUEUE))
+-	const bool race_projection=m_ram_b[0x1138]==0x12 || m_ram_b[0x1138]==0x14;
++	const unsigned phase=m_ram_b[0x1138];
++	const bool race_projection=phase==0x03 || phase==0x07 || phase==0x12 || phase==0x14;
+ 	const bool queued_projection=race_projection && program && mesh_clip_mask==0 && !bounds && !open && !colours &&
+ 		!effect.polygon && !effect.material && !effect.colour && m_original_cabinet &&
+ 		!m_view->hd_raster && !m_ext && rom_model->vertex_count>=8 && std::fegetround()==FE_TONEAREST;

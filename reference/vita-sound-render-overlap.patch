@@ -1,0 +1,35 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -453,6 +453,10 @@
+ 	}
+ #ifdef __vita__
+ 	const VitaSoundBatch::Measurements &sound_work() const { return m_vita_sound.stats; }
++	bool overlap_vita_sound = false;
++	bool vita_sound_pending() const { return m_vita_sound.pending(); }
++	void finish_vita_sound() { m_vita_sound.end(); }
++	int drawn_vita_quads() const { return m_frame_quads; }
+ #endif
+ 	std::vector<int16_t> m_audio_out;
+ 
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -326,6 +326,7 @@
+ 	m_simulation_sample = trace_simulation ? &sample : nullptr;
+ #endif
+ #ifdef __vita__
++	m_vita_sound.end();
+ 	m_vita_sound.stats = {};
+ 	const unsigned phase = m_ram_b[0x1138];
+ 	if ((phase == 0x10 || phase == 0x12 || phase == 0x14) && m_audio && !m_scanline && !on_line && !on_instruction && !m_comm)
+@@ -333,8 +334,9 @@
+ 			CYCLES_PER_LINE, UART_BYTE_CYCLES, CYCLES_PER_LINE * 1e6 / CPU_CLOCK, m_simulation_sample != nullptr);
+ 	struct finish_sound {
+ 		VitaSoundBatch &batch;
+-		~finish_sound() { batch.end(); }
+-	} finish{m_vita_sound};
++		bool overlap;
++		~finish_sound() { batch.finish_frame(overlap); }
++	} finish{m_vita_sound, overlap_vita_sound};
+ #endif
+ 	do { run_scanline(); } while (m_scanline);
+ #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)

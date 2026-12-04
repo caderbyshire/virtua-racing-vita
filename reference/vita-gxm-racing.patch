@@ -1,0 +1,599 @@
+--- a/src/core/mb86233.cpp
++++ b/src/core/mb86233.cpp
+@@ -131,7 +131,14 @@
+ 	m_alu_stset = (val & 0x7fffffff) ? (val & 0x80000000 ? F_SGD : 0) : F_ZRD;
+ }
+ 
+-void mb86233_device::alu_pre(u32 alu)
++// The static firmware translation passes literal ALU and register numbers.
++#if defined(VR_COMPILED_TGP)
++#define TGP_DECODED_OP inline __attribute__((always_inline))
++#else
++#define TGP_DECODED_OP
++#endif
++
++TGP_DECODED_OP void mb86233_device::alu_pre(u32 alu)
+ {
+ 	switch(alu) {
+ 	case 0x00: break; // no alu
+@@ -372,7 +379,7 @@
+ 	}
+ }
+ 
+-void mb86233_device::alu_post_2(u32 alu)
++TGP_DECODED_OP void mb86233_device::alu_post_2(u32 alu)
+ {
+ 	// floating point alu post ops
+ 	// assume each one takes 2 cycles
+@@ -464,7 +471,7 @@
+ 		m_x1 += util::sext(r, 5);
+ }
+ 
+-u32 mb86233_device::read_reg(u32 r)
++TGP_DECODED_OP u32 mb86233_device::read_reg(u32 r)
+ {
+ 	r &= 0x3f;
+ 	if(r >= 0x20 && r < 0x30)
+@@ -568,7 +575,7 @@
+ 	u16 ea = ea_pre_1(r);
+ 	if(bank)
+ 		ea += 0x200;
+-	m_bus->data_w(ea, v);
++	data_write(ea, v);
+ 	ea_post_1(r);
+ }
+ 
+@@ -632,7 +639,7 @@
+ 				// lab mem, mem (e)
+ 
+ 				u32 ea1 = ea_pre_0(r1);
+-				u32 v1 = m_bus->data_r(ea1);
++				u32 v1 = data_read(ea1);
+ 				if(m_stall) goto do_stall;
+ 
+ 				u32 ea2 = ea_pre_1(r2);
+@@ -651,11 +658,11 @@
+ 				// lab mem, mem + 0x200
+ 
+ 				u32 ea1 = ea_pre_0(r1);
+-				u32 v1 = m_bus->data_r(ea1);
++				u32 v1 = data_read(ea1);
+ 				if(m_stall) goto do_stall;
+ 
+ 				u32 ea2 = ea_pre_1(r2) + 0x200;
+-				u32 v2 = m_bus->data_r(ea2);
++				u32 v2 = data_read(ea2);
+ 				if(m_stall) goto do_stall;
+ 
+ 				ea_post_0(r1);
+@@ -670,11 +677,11 @@
+ 				// lab mem + 0x200, mem
+ 
+ 				u32 ea1 = ea_pre_0(r1) + 0x200;
+-				u32 v1 = m_bus->data_r(ea1);
++				u32 v1 = data_read(ea1);
+ 				if(m_stall) goto do_stall;
+ 
+ 				u32 ea2 = ea_pre_1(r2);
+-				u32 v2 = m_bus->data_r(ea2);
++				u32 v2 = data_read(ea2);
+ 				if(m_stall) goto do_stall;
+ 
+ 				ea_post_0(r1);
+@@ -711,7 +718,7 @@
+ 			case 0: {
+ 				// mov mem, mem (e)
+ 				u32 ea = ea_pre_0(r1);
+-				u32 v = m_bus->data_r(ea);
++				u32 v = data_read(ea);
+ 				if(m_stall) goto do_stall;
+ 				ea_post_0(r1);
+ 				alu_post_1(alu);
+@@ -722,7 +729,7 @@
+ 			case 1: {
+ 				// mov mem, mem (e)
+ 				u32 ea = ea_pre_0(r1);
+-				u32 v = m_bus->data_r(ea);
++				u32 v = data_read(ea);
+ 				if(m_stall) goto do_stall;
+ 				ea_post_0(r1);
+ 				alu_post_1(alu);
+@@ -744,7 +751,7 @@
+ 			case 3: {
+ 				// mov mem, mem + 0x200
+ 				u32 ea = ea_pre_0(r1);
+-				u32 v = m_bus->data_r(ea);
++				u32 v = data_read(ea);
+ 				if(m_stall) goto do_stall;
+ 				ea_post_0(r1);
+ 				alu_post_1(alu);
+@@ -755,7 +762,7 @@
+ 			case 4: {
+ 				// mov mem + 0x200, mem
+ 				u32 ea = ea_pre_0(r1) + 0x200;
+-				u32 v = m_bus->data_r(ea);
++				u32 v = data_read(ea);
+ 				if(m_stall) goto do_stall;
+ 				ea_post_0(r1);
+ 				alu_post_1(alu);
+@@ -797,7 +804,7 @@
+ 				case 2: {
+ 					// mov mem + 0x200, reg
+ 					u32 ea = ea_pre_1(r1) + 0x200;
+-					u32 v = m_bus->data_r(ea);
++					u32 v = data_read(ea);
+ 					if(m_stall) goto do_stall;
+ 					ea_post_1(r1);
+ 					alu_post_1(alu);
+@@ -808,7 +815,7 @@
+ 				case 3: {
+ 					// mov mem, reg
+ 					u32 ea = ea_pre_1(r1);
+-					u32 v = m_bus->data_r(ea);
++					u32 v = data_read(ea);
+ 					if(m_stall) goto do_stall;
+ 					ea_post_1(r1);
+ 					alu_post_1(alu);
+@@ -1027,7 +1034,7 @@
+ 					} else {
+ 						// brul adr
+ 						u32 ea = ea_pre_0(opcode);
+-						u32 v = m_bus->data_r(ea);
++						u32 v = data_read(ea);
+ 						if(m_stall) goto do_stall;
+ 						ea_post_0(opcode);
+ 						m_pc = v;
+@@ -1049,7 +1056,7 @@
+ 					} else {
+ 						// bsul adr
+ 						u32 ea = ea_pre_0(opcode);
+-						u32 v = m_bus->data_r(ea);
++						u32 v = data_read(ea);
+ 						if(m_stall) goto do_stall;
+ 						ea_post_0(opcode);
+ 						pcs_push();
+@@ -1063,7 +1070,7 @@
+ 
+ 				case 6: { // ldif adr, rn
+ 					u32 ea = ea_pre_0(opcode);
+-					u32 v = m_bus->data_r(ea);
++					u32 v = data_read(ea);
+ 					if(m_stall) goto do_stall;
+ 					ea_post_0(opcode);
+ 					write_reg(opcode >> 9, v);
+--- a/src/core/mb86233.h
++++ b/src/core/mb86233.h
+@@ -81,6 +81,8 @@
+ 	// Runs for the cycle budget or until a FIFO stalls; returns cycles actually consumed.
+ 	int run(int cycles);
+ 	bool select_compiled_program();
++	// The Model 1 glue owns these plain RAM banks and saves them separately.
++	void set_internal_ram(u32 *bank0, u32 *bank1) { m_local0=bank0; m_local1=bank1; }
+ 	void stall() { m_stall = true; m_stalled = true; }
+ 	bool stalled() const { return m_stalled; }
+ 	// Model 1 calls this only while its input FIFO is still empty. This
+@@ -101,6 +103,23 @@
+ 
+ private:
+ 	mb86233_bus *m_bus;
++	u32 *m_local0=nullptr, *m_local1=nullptr;
++	u32 data_read(u32 address) {
++#ifdef VR_COMPILED_TGP
++		const u16 a=u16(address);
++		if (m_local0 && a<0x100) return m_local0[a];
++		if (m_local1 && (a & 0xfe00)==0x200) return m_local1[a-0x200];
++#endif
++		return m_bus->data_r(address);
++	}
++	void data_write(u32 address,u32 value) {
++#ifdef VR_COMPILED_TGP
++		const u16 a=u16(address);
++		if (m_local0 && a<0x100) { m_local0[a]=value; return; }
++		if (m_local1 && (a & 0xfe00)==0x200) { m_local1[a-0x200]=value; return; }
++#endif
++		m_bus->data_w(address,value);
++	}
+ 	bool m_reference_alu_rounding = false;
+ 	bool m_stalled = false;
+ 	void execute_run();
+--- a/src/machine/model1_tgp_lle.cpp
++++ b/src/machine/model1_tgp_lle.cpp
+@@ -39,7 +39,7 @@
+ 	{
+ 		memcpy(prog.data(), rom.data(), std::min(rom.size(), size_t(0x2000)));
+ #ifdef VR_COMPILED_TGP
+-		cpu.select_compiled_program();
++		if (cpu.select_compiled_program()) cpu.set_internal_ram(ram0,ram1);
+ #endif
+ 	}
+ 
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -68,6 +68,9 @@
+ // Recording for the GPU at 1x: the rasterizer's own spans, kept instead of drawn
+ static thread_local std::vector<gpu3d_span> *t_sink = nullptr;
+ static thread_local uint32_t t_sink_poly = 0;
++#ifdef VR_VITA_GXM
++static thread_local std::vector<gpu3d_edge> *t_edge_sink = nullptr;
++#endif
+ 
+ // Crack-free filling for scales above 1: the edges are evaluated at each pixel row's centre from
+ // the vertices' unrounded positions, and a pixel is filled when its centre lies inside (left
+@@ -311,6 +314,15 @@
+ 	// bitmap needs no emulated thread-local lookup on the Vita.
+ 	auto *const sink = bitmap.width() ? nullptr : t_sink;
+ 	const uint32_t poly = sink ? t_sink_poly : 0;
++#ifdef VR_VITA_GXM
++	if (sink && t_edge_sink && y1<y2) {
++		t_edge_sink->push_back({poly,y1,y2,x1,x2,sl1,sl2,view->x1,view->x2});
++		const uint32_t rows=uint32_t(y2-y1);
++		*nx1=std::bit_cast<int32_t>(uint32_t(x1)+rows*uint32_t(sl1));
++		*nx2=std::bit_cast<int32_t>(uint32_t(x2)+rows*uint32_t(sl2));
++		return;
++	}
++#endif
+ 	while(y1 < y2)
+ 	{
+ 		if(y1 >= view->y1)
+@@ -3230,6 +3242,9 @@
+ 	static const bool no_depth = getenv("M1_NO_SHADOW_DEPTH") != nullptr;
+ 	const bool depth = s_hd_raster && s_moire_blend && !no_depth && m_video->scenery_polys_end;
+ 	const uint32_t batch = uint32_t(m_rec_batches.size());
++#ifdef VR_VITA_GXM
++	auto *const edges=m_gpu3d->fixed_edges();
++#endif
+ 	m_rec_batches.push_back({ view->x1, view->x2, view->y1, view->y2, m_rec_quads.size(), size_t(count) });
+ 	m_rec_quads.insert(m_rec_quads.end(), m_quadind.get(), m_quadind.get() + count);
+ 	// Depth order visits quads and their points scattered across the picture's storage: fetch a
+@@ -3312,10 +3327,23 @@
+ 			const size_t from = m_rec_spans.size();
+ 			static bitmap_rgb32 none;
+ 			t_sink = &m_rec_spans; t_sink_poly = idx;
++#ifdef VR_VITA_GXM
++			const size_t first_edge=edges ? edges->size() : 0;
++			t_edge_sink=edges;
++#endif
+ 			fill_quad(none, view, q);
++#ifdef VR_VITA_GXM
++			t_edge_sink=nullptr;
++#endif
+ 			t_sink = nullptr;
+-			if (m_rec_spans.size() == from) continue;
+ 			ya = 1 << 30; yb = -1;
++#ifdef VR_VITA_GXM
++			if (edges) for (size_t k=first_edge;k<edges->size();++k) {
++				ya=std::min(ya,(*edges)[k].y0);
++				yb=std::max(yb,(*edges)[k].y1-1);
++			}
++#endif
++			if (m_rec_spans.size()==from && yb<ya) continue;
+ 			for (size_t k = from; k < m_rec_spans.size(); k++) { ya = std::min(ya, m_rec_spans[k].y); yb = std::max(yb, m_rec_spans[k].y); }
+ 		}
+ 		m_rec_y0 = std::min(m_rec_y0, ya); m_rec_y1 = std::max(m_rec_y1, yb);
+@@ -3335,6 +3363,9 @@
+ {
+ 	m_bitmap_rec_w = bitmap.width(); m_bitmap_rec_h = bitmap.height();
+ 	m_rec = true;
++#ifdef VR_VITA_GXM
++	if (auto *edges=m_gpu3d->fixed_edges()) edges->clear();
++#endif
+ 	m_rec_bad = bool(m_gameplay.wireframe);
+ 	m_rec_batches.clear(); m_rec_quads.clear(); m_rec_polys.clear(); m_rec_spans.clear();
+ 	m_quadpt = m_quadbase = m_quaddb.get();
+@@ -3370,7 +3401,12 @@
+ 	bool ok = true;
+ 	double gms = 0;
+ 	const bool verify = m_gpu3d_verify > 0 && !m_rec_bad && m_rec_polys.size() >= 200 && (m_g3.pictures % 60) == 0;
+-	const bool check = verify || (m_gpu3d_check > 0 && !m_rec_bad && (m_g3.pictures % uint64_t(m_gpu3d_check)) == 0);
++#ifdef VR_VITA_GXM
++	const bool measure = vita_draw.requested && !m_parts && m_ram_b[0x1138]==0x14 && !m_rec_bad && !m_rec_polys.empty();
++#else
++	constexpr bool measure=false;
++#endif
++	const bool check = measure || verify || (m_gpu3d_check > 0 && !m_rec_bad && (m_g3.pictures % uint64_t(m_gpu3d_check)) == 0);
+ 	if (check) {   // (tests: the picture before the 3D, for the CPU's)
+ 		if (m_check_cpu.width() != bitmap.width() || m_check_cpu.height() != bitmap.height()) m_check_cpu.allocate(bitmap.width(), bitmap.height());
+ 		memcpy(m_check_cpu.data(), bitmap.data(), size_t(bitmap.width()) * bitmap.height() * 4);
+@@ -3400,9 +3436,18 @@
+ 	}
+ 	if (m_rec_bad) ok = false;
+ 	else if (!m_rec_polys.empty()) {
++#ifdef VR_VITA_GXM
++		const uint64_t gpu_start=measure ? trace_ns() : 0;
++#endif
+ 		ok = m_gpu3d->draw(m_rec_polys.data(), m_rec_polys.size(), m_rec_spans.data(), m_rec_spans.size(), size_t(m_rec_rows) * 2,
+ 						   bitmap.data(), bitmap.bytes(),
+ 						   bitmap.width(), bitmap.height(), m_rec_y0, m_rec_y1, &gms);
++#ifdef VR_VITA_GXM
++		if (ok && measure) {
++			vita_draw.gpu_record_ns += uint64_t(m_rec_ms*1e6);
++			vita_draw.gpu_draw_ns += trace_ns()-gpu_start+uint64_t(m_rec_ms*1e6);
++		}
++#endif
+ 		if (!ok) { m_g3.failed++; fprintf(stderr, "the 3D on the GPU: a picture failed: drawn by the CPU\n"); }
+ 	}
+ 	double ms = m_rec_ms + (trace_ns() - t0) / 1e6;
+@@ -3416,7 +3461,15 @@
+ 		// marks' clearing changes nothing)
+ 		if (s_moire_blend && m_rec_m0 <= m_rec_m1) { s_mark_y1 = std::min(s_mark_y1, m_rec_m0); s_mark_y2 = std::max(s_mark_y2, m_rec_m1); }
+ 		if (check) {
++#ifdef VR_VITA_GXM
++			const uint64_t replay_start=measure ? trace_ns() : 0;
++#endif
+ 			rec_replay(m_check_cpu);
++#ifdef VR_VITA_GXM
++			if (measure) {
++				vita_draw.cpu_replay_ns += trace_ns()-replay_start;
++			}
++#endif
+ 			const size_t n = size_t(bitmap.width()) * bitmap.height();
+ 			const uint32_t *a = m_check_cpu.data(), *g = bitmap.data();
+ 			gpu_diff dd = gpu_compare(a, g, n);
+@@ -3425,9 +3478,20 @@
+ 			m_g3.checked++;
+ 			if (diff) {
+ 				m_g3.differ++;
+-				fprintf(stderr, "gpu3d check: frame %llu %dx%d: %zu pixels differ (first at %zu,%zu: cpu %08x gpu %08x)\n",
+-						(unsigned long long)m_picture_frame, bitmap.width(), bitmap.height(), diff, first % bitmap.width(), first / bitmap.width(), a[first], g[first]);
+-			}
++				fprintf(stderr, "gpu3d check: frame %llu %dx%d: %llu pixels differ (first at %u,%u: cpu %08x gpu %08x)\n",
++						(unsigned long long)m_picture_frame, bitmap.width(), bitmap.height(), (unsigned long long)diff,
++						unsigned(first % bitmap.width()), unsigned(first / bitmap.width()), a[first], g[first]);
++			}
++#ifdef VR_VITA_GXM
++			if (diff) {
++				memcpy(bitmap.data(), m_check_cpu.data(), n * 4);
++				m_g3.failed++;
++				m_g3.wrong++;
++				m_gpu3d_verify = 0;
++				m_gpu3d_on = false;
++				ok = false;
++			} else
++#endif
+ 			if (verify) {
+ 				if (diff && gpu_diff_ok(dd, (long long)n)) {   // (rounding: the GPU's kept)
+ 					fprintf(stderr, "the 3D on the GPU: %zu of %d x %d pixels differ by rounding (%lld drawn on one only, %lld by more than %d, colours by %d at most): keeping the GPU\n",
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -769,9 +769,29 @@
+ 	if (a >= 0xe00008 && a < 0xe0000c) { timer_period_w((a >> 1) & 1, v); return; }
+ }
+ 
++#ifdef VR_VITA_RAM_WORDS
++// A native load may only cover a single ordinary bus region. Banked ROM,
++// device registers and crossings retain the cabinet's ordered bus reads.
++template<unsigned width>
++static inline const uint8_t *read_memory_window(uint32_t address, const std::vector<uint8_t> &rom,
++	const std::vector<uint8_t> &nvram, const std::vector<uint8_t> &work)
++{
++	const uint32_t a = address & 0xffffff;
++	if (a - 0xf80000u <= 0x80000u - width) return rom.data() + a;
++	if (a - 0x500000u <= 0x40000u - width) return work.data() + (a - 0x500000u);
++	if (a - 0x400000u <= 0x10000u - width) return nvram.data() + (a - 0x400000u);
++	return nullptr;
++}
++#endif
++
+ uint8_t model1::read8(uint32_t a)
+ {
++#ifdef VR_VITA_RAM_WORDS
++	const auto *p = read_memory_window<1>(a, m_regions.maincpu, m_ram_a, m_ram_b);
++	const uint8_t value = p ? *p : uint8_t(bus_read16(a) >> ((a & 1) * 8));
++#else
+ 	const uint8_t value = uint8_t(bus_read16(a) >> ((a & 1) * 8));
++#endif
+ 	if (m_gameplay.read_value) {
+ 		const uint32_t pc = m_maincpu.pc();
+ 		if (pc >= m_gameplay.read_pc_first && pc <= m_gameplay.read_pc_last) return uint8_t(m_gameplay.read_value(pc, a, value));
+@@ -782,6 +802,16 @@
+ 
+ uint16_t model1::read16(uint32_t a)
+ {
++#ifdef VR_VITA_RAM_WORDS
++	const uint32_t pc = m_maincpu.pc();
++	if (!m_gameplay.read_value || pc < m_gameplay.read_pc_first || pc > m_gameplay.read_pc_last) {
++		if (const auto *p = read_memory_window<2>(a, m_regions.maincpu, m_ram_a, m_ram_b)) {
++			uint16_t value;
++			std::memcpy(&value, p, sizeof value);
++			return value;
++		}
++	}
++#endif
+ 	if (a & 1) return read8(a) | (read8(a + 1) << 8);
+ 	const uint16_t value = bus_read16(a);
+ 	if (m_gameplay.read_value) {
+@@ -814,7 +844,7 @@
+ {
+ 	uint32_t value;
+ #ifdef VR_VITA_RAM_WORDS
+-	uint8_t *ram = ram_word(a, m_ram_a, m_ram_b);
++	const uint8_t *ram = read_memory_window<4>(a, m_regions.maincpu, m_ram_a, m_ram_b);
+ 	const uint32_t pc = m_maincpu.pc();
+ 	if (ram && (!m_gameplay.read_value || pc < m_gameplay.read_pc_first || pc > m_gameplay.read_pc_last))
+ 		std::memcpy(&value, ram, sizeof value);
+@@ -830,6 +860,28 @@
+ {
+ #ifdef VR_VITA_RAM_WORDS
+ 	static const bool trace_writes = getenv("M1_WATCHW") != nullptr;
++	if (!trace_writes && !(a & 3)) {
++		// A long V60 store commits low first. No instruction or interrupt
++		// can run between the halves. The high write commits the geometry latch.
++		if (m_lle && (a - 0xd80000u < 0x20000u || a - 0xd20000u < 0x20000u)) {
++			if (a >= 0xd80000) m_v60_copro_fifo_w = (m_v60_copro_fifo_w & 0xffff0000u) | uint16_t(v);
++			else m_v60_copro_ram_latch[0] = uint16_t(v);
++			lle_v60_w(a + 2, uint16_t(v >> 16), 0xffff);
++			return;
++		}
++		if (a - 0x600000u < 0x20000u) {
++			const int buffer = (a >> 16) & 1;
++			const unsigned word = (a & 0xffff) >> 1;
++			auto &list = buffer ? m_display_list1 : m_display_list0;
++			list[word] = uint16_t(v);
++			m_list_written[buffer] = m_frame;
++			list_written(buffer, word);
++			list[word + 1] = uint16_t(v >> 16);
++			m_list_written[buffer] = m_frame;
++			list_written(buffer, word + 1);
++			return;
++		}
++	}
+ 	uint8_t *ram = ram_word(a, m_ram_a, m_ram_b);
+ 	const uint32_t watched = m_gameplay.work_ram_watch;
+ 	if (ram && !trace_writes && (a < 0x500000 || !m_gameplay.work_ram_written ||
+@@ -1686,6 +1738,21 @@
+ 	const bool smooth_slide = smooth_tile_slide(layer, slide_rows);
+ 	const bool slide_motion = m_tile_slide_interpolating && m_tile_slide_layer == layer;
+ 	if (m_scale == 1 && m_ext == 0 && !smooth_slide && !slide_motion && !(m_free_cam && layer == 4)) {
++#ifdef VR_VITA_GXM_PRESENT
++		// At cabinet resolution the ordinary path draws the background into
++		// the same bitmap as the polygons. A GPU polygon target has no such
++		// bitmap, so submit the two opaque tile layers below it explicitly.
++		if (m_parts && (layer == 4 || layer == 6) && (flags & segas24_tile::DRAW_OPAQUE)) {
++			const auto &cached = cached_layer(layer, flags);
++			gpu_op op;
++			op.tex = layer == 4 ? TEX_L4 : TEX_L6;
++			op.sw = op.dw = float(SCREEN_W);
++			op.sh = op.dh = float(SCREEN_H);
++			m_parts->img[op.tex] = {cached.px.data(), SCREEN_W, SCREEN_H, size_t(SCREEN_W), cached.gen};
++			m_parts->ops.push_back(op);
++			return;
++		}
++#endif
+ 		m_tiles.m_ox = 0;
+ 		m_tiles.draw(bitmap, cliprect, layer, 0, flags);
+ 		return;
+@@ -1947,6 +2014,18 @@
+ 	static const bool no_overlap = getenv("M1_NO_LAYER_OVERLAP") != nullptr;
+ 	// (only beside a walk long enough to hide them: without, handing them over costs more than it saves)
+ 	const bool overlap = m_parts && g3 && !no_overlap && m_walk_ns >= 1500000;
++	auto make_layers = [&] {
++#ifdef VR_VITA_GXM_PRESENT
++		const uint64_t start = vita_draw.requested ? trace_ns() : 0;
++#endif
++		android_frame_trace trace("M1 2D beside the 3D");
++		layers();
++		layers_below();
++		if (!m_free_cam) parts_composite(m_top, m_top_key, m_top_gen, { 7, 5, 3, 1 });   // (taken as made, below)
++#ifdef VR_VITA_GXM_PRESENT
++		if (start) vita_draw.backdrop_ns = trace_ns() - start;
++#endif
++	};
+ #if defined(__vita__) || defined(VR_VITA_BACKGROUND)
+ 	// In a 1x race the four background layers read the tile chip and palette.
+ 	// The 3D list can prepare its first batch while those pixels are written.
+@@ -1956,7 +2035,7 @@
+ 		vita_draw.backdrop_ns = vita_draw.wait_ns = 0;
+ 	}
+ 	const auto mode = m_ram_b[0x1138];
+-	bool background = !no_overlap && !no_polys && !g3 && !m_parts &&
++	bool background = !no_overlap && !no_polys && !m_parts &&
+ 		m_scale == 1 && !m_ext && !m_free_cam && !m_edge_aa && !m_tile_slide_interpolating &&
+ 		(mode == 0x12 || mode == 0x14);
+ 	if (background) {
+@@ -1978,14 +2057,16 @@
+ 		if (vita_draw.requested) vita_draw.overlapped = true;
+ 	} else
+ #endif
+-	if (overlap)
+-		m_layers_job.start([&] {
+-			android_frame_trace trace("M1 2D beside the 3D");
+-			layers();
+-			layers_below();
+-			if (!m_free_cam) parts_composite(m_top, m_top_key, m_top_gen, { 7, 5, 3, 1 });   // (taken as made, below)
+-		});
+-	else { layers(); layers_below(); }
++	if (overlap) {
++#ifdef VR_VITA_GXM_PRESENT
++		if (m_backdrop.start(make_layers)) {
++			m_backdrop_pending = true;
++			if (vita_draw.requested) vita_draw.overlapped = true;
++		} else make_layers();
++#else
++		m_layers_job.start(make_layers);
++#endif
++	} else { layers(); layers_below(); }
+ 
+ 	m_above_hud_seen = false;
+ 	m_frame_quads = 0;
+@@ -2028,7 +2109,9 @@
+ #if defined(__vita__) && !defined(M1_ALWAYS_FRAME_TIMINGS)
+ 		if (vita_draw.requested) m_work.scene_3d_ns += m_walk_ns;
+ #endif
++#ifndef VR_VITA_GXM_PRESENT
+ 		if (overlap) m_layers_job.wait("M1 2D wait");
++#endif
+ 		// In parts the HUD's image is made here, before the game's next frame may start (below):
+ 		// the layers are made from the tile RAM it writes. (Its place in the parts' list is the same.)
+ 		if (m_parts && !m_free_cam) {
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -141,6 +141,7 @@
+ 	struct drawing_sample {
+ 		bool requested = false, overlapped = false;
+ 		uint64_t backdrop_ns = 0, wait_ns = 0;
++		uint64_t gpu_draw_ns = 0, gpu_record_ns = 0, cpu_replay_ns = 0;
+ 	} vita_draw;
+ 	uint64_t raster_us() const { return uint64_t(m_raster_ms * 1000); }
+ #endif
+@@ -1182,6 +1183,19 @@
+ 	};
+ 
+ 	std::unique_ptr<view_t> m_view;
++#ifdef __vita__
++public:
++	// Display-list commands can change lighting and projection partway through a picture.
++	// A second draw of the same moment starts with the registers the first draw inherited.
++	auto vita_picture_view() const { return *m_view; }
++	void redraw_vita_reference(double moment, const view_t &start) {
++		const view_t end = *m_view;
++		*m_view = start;
++		render_smooth(moment);
++		*m_view = end;
++	}
++private:
++#endif
+ 	std::unique_ptr<point_t[]> m_pointdb;
+ 	point_t *m_pointpt = nullptr;
+ 	std::unique_ptr<quad_t[]> m_quaddb;
+--- a/src/gpu/gpu3d.h
++++ b/src/gpu/gpu3d.h
+@@ -21,6 +21,7 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <memory>
++#include <vector>
+ 
+ struct gpu3d_poly
+ {
+@@ -44,11 +45,16 @@
+ };
+ struct gpu3d_span { uint32_t poly; int32_t y, xa, xb; };   // pixels xa..xb of row y (none: xa > xb)
+ 
++// A 1x arcade trapezoid. Edges are signed 16.16 positions at row y0;
++// rows use [y0,y1), integer right endpoints and inclusive viewport clipping.
++struct gpu3d_edge { uint32_t poly; int y0,y1,left,right,dl,dr,clip0,clip1; };
++
+ class gpu3d
+ {
+ public:
+ 	virtual ~gpu3d() = default;
+ 	virtual const char *name() const = 0;
++	virtual std::vector<gpu3d_edge> *fixed_edges() { return nullptr; }
+ 	virtual bool software() const { return false; }   // (a GPU drawn on the CPU: llvmpipe, lavapipe, SwiftShader)
+ 	// The polygons drawn into `px` (w x h, rows w apart, page-aligned, `bytes` long), rows y0..y1
+ 	// the only ones they touch. spans: the spans worked out on the CPU (1x's, the lines' pixels),
+--- a/src/machine/model1_gpu.cpp
++++ b/src/machine/model1_gpu.cpp
+@@ -69,7 +69,11 @@
+ 	p.d3_edge = false;
+ 	for (auto &i : p.img) i.px = nullptr;
+ 	m_last_parts = nullptr;
+-	if (!m_smooth || (m_scale == 1 && m_ext == 0)) return render_smooth(now, shown) ? 2 : 0;   // (1x 4:3: the arcade's own)
++	if (!m_smooth
++#ifndef VR_VITA_GXM_PRESENT
++	    || (m_scale == 1 && m_ext == 0)
++#endif
++	) return render_smooth(now, shown) ? 2 : 0;   // (1x 4:3: the arcade's own)
+ 	m_parts = &p;
+ 	m_parts_whole = false;
+ 	const bool drew = render_smooth(now, shown);

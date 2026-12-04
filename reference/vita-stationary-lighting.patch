@@ -1,0 +1,70 @@
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -1,5 +1,7 @@
+ #include "model1.h"
+ #include "android_frame_trace.h"
++
++#include <cstring>
+ #include <set>
+ #include <mutex>
+ #include "parallel.h"
+@@ -1935,6 +1937,14 @@
+ 			p->s.x = p->s.y = 0; p->fx = p->fy = 0;
+ 		}
+ 	};
++	// A stationary surface keeps its rotated normal at both display-list endpoints.
++	// Compare the original rotation bits so the shortcut keeps the cabinet rounding.
++	const bool blend_lighting = m_shade_from && m_shade_to && m_alpha < 1;
++	const bool same_rotation = blend_lighting &&
++		std::memcmp(m_shade_from, m_shade_to, 9 * sizeof(float)) == 0;
++	const bool same_light = same_rotation && (!(m_shade_light[3] > 0) ||
++		(m_shade_light[0] == m_view->light.x && m_shade_light[1] == m_view->light.y &&
++		 m_shade_light[2] == m_view->light.z));
+ 	bool old_p0_projected = false, old_p1_projected = false;
+ 
+ 	poly_adr += 6;
+@@ -2004,7 +2014,7 @@
+ 			require_geometry_space(2, 0);
+ 		point_t *p0, *p1;
+ 		glm::vec3 vn(poly_data[poly_adr + 1], poly_data[poly_adr + 2], poly_data[poly_adr + 3]);
+-		if (effect.normal) effect.normal(vn.x, vn.y, vn.z);
++		if (!prepared && effect.normal) effect.normal(vn.x, vn.y, vn.z);
+ 		const glm::vec3 vn_model = vn;
+ 		if (effect.lightmode >= 0) lightmode = effect.lightmode;
+ 
+@@ -2079,8 +2089,8 @@
+ 		cquad.p[1] = old_p0;
+ 		cquad.p[2] = p0;
+ 		cquad.p[3] = p1;
+-		if (extra_check && eye_through(cquad)) { m_extra_crossed = true; extra_check = false; }
+-		if (m_probing) goto next;
++		if (!prepared && extra_check && eye_through(cquad)) { m_extra_crossed = true; extra_check = false; }
++		if (!prepared && m_probing) goto next;
+ 
+ 		if (!(flags & 0x00004000) && view_determinant(old_p1, old_p0, p0) > 0)
+ 			goto next;
+@@ -2102,7 +2112,7 @@
+ 				break;
+ 		}
+ 
+-		if (eye_from) {
++		if (!prepared && eye_from) {
+ 			float move = 0;
+ 			for (const point_t *p : cquad.p) if (p->passes_eye) move = std::max(move, p->eye_move);
+ 			if (move > 0 && std::max(glm::distance(glm::vec3(cquad.p[0]->x, cquad.p[0]->y, cquad.p[0]->z), glm::vec3(cquad.p[2]->x, cquad.p[2]->y, cquad.p[2]->z)),
+@@ -2216,9 +2226,12 @@
+ 							return glm::normalize(glm::vec3(glm::dot(vn_model, r1), glm::dot(vn_model, r2), glm::dot(vn_model, r3)));
+ 						};
+ 						const glm::vec3 light_from = m_shade_light[3] > 0 ? glm::vec3(m_shade_light[0], m_shade_light[1], m_shade_light[2]) : m_view->light;
+-						lum_from = lum_of(turned(m_shade_from), light_from);
+-						if (lum_from >= 0)
+-							lum_to = lum_of(turned(m_shade_to), m_view->light);
++						const glm::vec3 first_normal = turned(m_shade_from);
++						lum_from = lum_of(first_normal, light_from);
++						if (lum_from >= 0) {
++							if (same_light || m_alpha == 0) lum_to = lum_from;
++							else lum_to = lum_of(same_rotation ? first_normal : turned(m_shade_to), m_view->light);
++						}
+ 					}
+ 					if (lum_from < 0) {
+ #if defined(__vita__) && defined(__ARM_NEON) && defined(VR_NATIVE_MESH)

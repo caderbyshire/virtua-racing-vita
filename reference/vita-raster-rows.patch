@@ -1,0 +1,51 @@
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -39,6 +39,7 @@
+ 
+ #if defined(__vita__) || defined(VR_VITA_EDGE_SLOPES)
+ #include "vita_edge_slope.h"
++#include "vita_raster_rows.h"
+ #else
+ static inline int32_t vita_edge_slope(int32_t dx_fixed, int32_t dy) { return dx_fixed / dy; }
+ #endif
+@@ -258,7 +259,10 @@
+ 				base[x1] = MOIRE_MARK | (((base[x1] >> 1) & 0x7f7f7f) + ((uint32_t(color) >> 1) & 0x7f7f7f));
+ 		return;
+ 	}
+-	const uint32_t c = uint32_t(color) & 0xffffff;   // (not the MOIRE flag: the top byte says "drawn" to the GPU)
++	const uint32_t c = uint32_t(color) & 0xffffff;
++#if defined(__vita__) || defined(VR_VITA_EDGE_SLOPES)
++	VitaRasterInk(c).span<true>(base,y,x1,x2);
++#else
+ 	while(x1 <= x2)
+ 	{
+ 		if(!((x1^y) & 1))
+@@ -267,6 +271,7 @@
+ 		}
+ 		x1++;
+ 	}
++#endif
+ }
+ 
+ void model1::fill_slope(bitmap_rgb32 &bitmap, view_t *view, int color, int32_t x1, int32_t x2, int32_t sl1, int32_t sl2, int32_t y1, int32_t y2, int32_t *nx1, int32_t *nx2) const
+@@ -321,6 +326,20 @@
+ #ifdef VR_VITA_GXM
+ 	if (sink && t_edge_sink && y1<y2) {
+ 		t_edge_sink->push_back({poly,y1,y2,x1,x2,sl1,sl2,view->x1,view->x2});
++		const uint32_t rows=uint32_t(y2-y1);
++		*nx1=std::bit_cast<int32_t>(uint32_t(x1)+rows*uint32_t(sl1));
++		*nx2=std::bit_cast<int32_t>(uint32_t(x2)+rows*uint32_t(sl2));
++		return;
++	}
++#endif
++#if defined(__vita__) || defined(VR_VITA_EDGE_SLOPES)
++	if (bitmap.width() && y1<y2 && (!(color & MOIRE) || !s_moire_blend)) {
++		const bool checker=(color & MOIRE)!=0;
++		const VitaRasterInk ink(checker ? uint32_t(color)&0xffffff : uint32_t(color));
++		if (checker)
++			ink.slope<true>(&bitmap.pix(y1),bitmap.width(),y1,y2,x1,x2,sl1,sl2,view->x1,view->x2);
++		else
++			ink.slope<false>(&bitmap.pix(y1),bitmap.width(),y1,y2,x1,x2,sl1,sl2,view->x1,view->x2);
+ 		const uint32_t rows=uint32_t(y2-y1);
+ 		*nx1=std::bit_cast<int32_t>(uint32_t(x1)+rows*uint32_t(sl1));
+ 		*nx2=std::bit_cast<int32_t>(uint32_t(x2)+rows*uint32_t(sl2));

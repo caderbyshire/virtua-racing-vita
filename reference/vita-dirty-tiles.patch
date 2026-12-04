@@ -1,0 +1,113 @@
+--- a/src/machine/s24tile.h
++++ b/src/machine/s24tile.h
+@@ -27,6 +27,9 @@
+ 		m_entries_dirty = m_chars_dirty = false;
+ 		char_gen++;
+ 		std::fill(m_entry_dirty.begin(), m_entry_dirty.end(), 0);
++#if defined(__vita__) || defined(VR_VITA_TILES)
++		m_changed_entries.clear();
++#endif
+ 		std::fill(m_char_dirty.begin(), m_char_dirty.end(), 0);
+ 		const uint64_t revision = ++m_revision;
+ 		std::fill(std::begin(m_map_revision), std::end(m_map_revision), revision);
+@@ -50,8 +53,13 @@
+ 		const uint16_t v = (tile_ram[o] & ~m) | (d & m);
+ 		if (v == tile_ram[o]) return;
+ 		tile_ram[o] = v;
+-		if (o < 0x4000) { m_entry_dirty[o] = 1; m_entries_dirty = true; }
+-		else if (o < 0x4800) m_line_revision[(o - 0x4000) >> 9] = ++m_revision;
++		if (o < 0x4000) {
++#if defined(__vita__) || defined(VR_VITA_TILES)
++			if (!m_entry_dirty[o]) m_changed_entries.push_back(uint16_t(o));
++#endif
++			m_entry_dirty[o] = 1;
++			m_entries_dirty = true;
++		} else if (o < 0x4800) m_line_revision[(o - 0x4000) >> 9] = ++m_revision;
+ 		else if (o >= 0x5000 && o < 0x5008) m_scroll_revision[o - 0x5000] = ++m_revision;
+ 		else if (o >= 0x6000 && o < 0x7000) m_mask_revision[(o - 0x6000) >> 11] = ++m_revision;
+ 	}
+@@ -171,7 +179,7 @@
+ 	// planes hold pen numbers, not colours (a palette change needs nothing done), and are decoded
+ 	// again only where map entries or the tiles they show changed (all of it the first time, and
+ 	// after swap_rams).
+-	void update(const uint32_t *pens)
++	void update(const uint32_t *pens, uint64_t palette_revision = 0)
+ 	{
+ 		m_pens = pens;
+ 		if (pix[0].empty()) {
+@@ -188,7 +196,12 @@
+ #if defined(__vita__) || defined(VR_VITA_TILES)
+ 		// Tile colours use the first 256 sixteen-pen banks. Polygon palette
+ 		// writes are independent. Only update cached pixels using a changed bank.
+-		if (!m_dirty && std::memcmp(m_tile_colours.data(), pens, sizeof(m_tile_colours))) {
++		// A known palette generation avoids comparing 16 KiB on every board tick.
++		// Callers supplying raw palette data use the byte comparison.
++		if (m_dirty) {
++			std::copy_n(pens, m_tile_colours.size(), m_tile_colours.begin());
++		} else if ((!palette_revision || palette_revision != m_colour_revision) &&
++			std::memcmp(m_tile_colours.data(), pens, sizeof(m_tile_colours))) {
+ 			std::array<bool, 256> changed;
+ 			for (unsigned bank = 0; bank < changed.size(); ++bank)
+ 				changed[bank] = std::memcmp(&m_tile_colours[16 * bank], pens + 16 * bank, 16 * sizeof(*pens)) != 0;
+@@ -199,14 +212,21 @@
+ 				m_backdrop_palette_revision[(entry >> 12) - 2] = revision;
+ 			}
+ 			std::copy_n(pens, m_tile_colours.size(), m_tile_colours.begin());
+-		} else if (m_dirty) {
+-			std::copy_n(pens, m_tile_colours.size(), m_tile_colours.begin());
+-		}
++		}
++		m_colour_revision = palette_revision;
+ #endif
+ 		unsigned decoded_maps = 0;
+ 		if (m_dirty) {
+ 			for (int e = 0; e < 0x4000; e++) decode_entry(e);
+ 			decoded_maps = 0xf;
++#if defined(__vita__) || defined(VR_VITA_TILES)
++		} else if (!m_chars_dirty) {
++			// Only map writes identify all affected entries without searching for shared characters.
++			for (uint16_t e : m_changed_entries) {
++				decode_entry(e);
++				decoded_maps |= 1u << (e >> 12);
++			}
++#endif
+ 		} else if (m_entries_dirty || m_chars_dirty) {
+ 			if (m_chars_dirty)
+ 				for (int e = 0; e < 0x4000; e++)
+@@ -244,8 +264,15 @@
+ 			m_window_visible[pair][1] = std::any_of(mask, end, [](uint16_t m) { return m != 0; });
+ 			m_window_revision[pair] = m_mask_revision[pair];
+ 		}
+-#endif
++		if (!m_dirty && !m_chars_dirty) {
++			for (uint16_t e : m_changed_entries) m_entry_dirty[e] = 0;
++		} else {
++			std::fill(m_entry_dirty.begin(), m_entry_dirty.end(), 0);
++		}
++		m_changed_entries.clear();
++#else
+ 		if (m_dirty || m_entries_dirty || m_chars_dirty) std::fill(m_entry_dirty.begin(), m_entry_dirty.end(), 0);
++#endif
+ 		if (m_dirty || m_chars_dirty) std::fill(m_char_dirty.begin(), m_char_dirty.end(), 0);
+ 		m_dirty = m_entries_dirty = m_chars_dirty = false;
+ 	}
+@@ -594,6 +621,8 @@
+ 	uint64_t m_window_revision[2]{};
+ 	bool m_has_ink[4][2]{}, m_window_visible[2][2]{};
+ 	std::array<uint32_t, 4096> m_tile_colours{};
++	uint64_t m_colour_revision = 0;
++	std::vector<uint16_t> m_changed_entries;
+ 	void colour_backdrop_entry(int entry)
+ 	{
+ 		const int map = entry >> 12;
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -2040,7 +2040,7 @@
+ 		android_frame_trace decode("M1 tile decode");
+ 		const uint64_t t0 = trace_ns();
+ 		m_work.tiles_full += m_tiles.all_to_decode();
+-		m_tiles.update(m_pens);
++		m_tiles.update(m_pens, m_tile_palette_revision);
+ 		m_tiles_updated = m_frame;
+ 		m_work.tiles_ns += trace_ns() - t0;
+ 	}

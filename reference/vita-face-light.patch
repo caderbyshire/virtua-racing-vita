@@ -1,0 +1,40 @@
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -1851,8 +1851,11 @@
+ 	std::array<lighting, 32> shades;
+ 	uint32_t shade_valid = 0;
+ 	#if defined(__vita__) && defined(__ARM_NEON)
++	const bool nearest_mesh=indexed && std::fegetround()==FE_TONEAREST;
+ 	const VitaMeshTransform mesh_transform(m_view->translation,m_view->vxx,m_view->vyy,m_view->vzz,
+-		m_view->ayys,m_view->ayyc,indexed && std::fegetround()==FE_TONEAREST);
++		m_view->ayys,m_view->ayyc,nearest_mesh);
++	const bool blend_normals=nearest_mesh && m_shade_from && m_alpha<1;
++	const VitaMeshRotation normal_from(m_shade_from,blend_normals),normal_to(m_shade_to,blend_normals);
+ #endif
+ 	auto place = [&](const float *coords, unsigned vertex, unsigned distance, bool safe_vertex) {
+ 		point_t *p;
+@@ -2109,6 +2112,12 @@
+ 					};
+ 					if (m_shade_from && m_alpha < 1) {
+ 						auto turned = [&](const float *t) {
++#if defined(__vita__) && defined(__ARM_NEON) && defined(VR_NATIVE_MESH)
++							glm::vec3 rotated;
++							const auto &rotation=t==m_shade_from ? normal_from : normal_to;
++							if (rotation.apply(poly_data+poly_adr+1,refs&0x8000,rotated.x,rotated.y,rotated.z))
++								return glm::normalize(rotated);
++#endif
+ 							const glm::vec3 r1(t[0], t[3], t[6]), r2(t[1], t[4], t[7]), r3(t[2], t[5], t[8]);
+ 							return glm::normalize(glm::vec3(glm::dot(vn_model, r1), glm::dot(vn_model, r2), glm::dot(vn_model, r3)));
+ 						};
+@@ -2118,7 +2127,10 @@
+ 							lum_to = lum_of(turned(m_shade_to), m_view->light);
+ 					}
+ 					if (lum_from < 0) {
+-						m_view->transform_vector(vn);
++#if defined(__vita__) && defined(__ARM_NEON) && defined(VR_NATIVE_MESH)
++						if (!mesh_transform.rotation.apply(poly_data+poly_adr+1,refs&0x8000,vn.x,vn.y,vn.z))
++#endif
++							m_view->transform_vector(vn);
+ 						lumval = lum_of(glm::normalize(vn), m_view->light);
+ 					}
+ 				}

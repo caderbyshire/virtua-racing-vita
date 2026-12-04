@@ -1,0 +1,1405 @@
+--- a/native/arcade/CMakeLists.txt
++++ b/native/arcade/CMakeLists.txt
+@@ -146,7 +146,7 @@
+ endif()
+ if(VR_VITA_0096)
+     set(ARCADE_VERSION "00.96")
+-    set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS VR_ENHANCED_RUN_ID="0096")
++    set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS VR_ENHANCED_RUN_ID="latency")
+ endif()
+ set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS ARCADE_VERSION="${ARCADE_VERSION}")
+ set(ART "${CMAKE_CURRENT_SOURCE_DIR}/art")
+@@ -231,8 +231,10 @@
+     set(VR_NAME "VR Enhanced GXM")
+     set(VR_BENCH_TITLE VRGB00095)
+     if(VR_VITA_0096)
+-        set(VR_TITLE VRGX00096)
+-        set(VR_NAME "VR Enhanced 00.96")
++        target_sources(vr-arcade PRIVATE latency_udp.cpp)
++        target_link_options(vr-arcade PRIVATE "-Wl,--wrap=lan_udp_send")
++        set(VR_TITLE VRLT00001)
++        set(VR_NAME "VR Latency Study")
+         set(VR_BENCH_TITLE VRGB00096)
+     endif()
+     set(VR_INPUT_REPLAY FILE "${CMAKE_CURRENT_SOURCE_DIR}/big-forest-finish.m1input" big-forest-finish.m1input)
+@@ -252,11 +254,16 @@
+ function(vr_package target id name)
+     vita_create_vpk(${target} ${id} vr-arcade.self VERSION ${ARCADE_VERSION} NAME "${name}" ${VR_VPK_CONTENT} ${ARGN})
+ endfunction()
+-vr_package(vr-arcade.vpk ${VR_TITLE} "${VR_NAME}")
++file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" CONTENT "direct vertex stores")
++vr_package(vr-arcade.vpk ${VR_TITLE} "${VR_NAME}" FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
+ if(VR_GXM_STAGE_TRACE)
+     set_property(SOURCE main.cpp vita_gpu.cpp ${ROOT}/src/machine/model1_gpu.cpp ${ROOT}/src/machine/model1.cpp
+         APPEND PROPERTY COMPILE_DEFINITIONS VR_GXM_STAGE_TRACE)
+-    vr_package(vr-gxm-stages.vpk VRGT00095 "VR GXM Stage Timing")
++    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" CONTENT "timed replay")
++    vr_package(vr-stock.vpk VRLT00004 "VR Stock Timing" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" stock-timing.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
++    vr_package(vr-two.vpk VRLT00002 "VR GXM Two Buffers" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" latency-stages.txt)
++    vr_package(vr-direct.vpk VRLT00005 "VR GXM Direct Vertices" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" latency-stages.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/direct.txt" direct-ring.txt)
++    vr_package(vr-three.vpk VRLT00003 "VR GXM Three Buffers" FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" latency-stages.txt FILE "${CMAKE_CURRENT_BINARY_DIR}/stage.txt" three-buffers.txt)
+ elseif(VR_ENHANCED_GXM)
+     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/enhanced-pair.txt" CONTENT "Big Forest full-race pair\n")
+     vr_package(vr-enhanced-ab.vpk ${VR_BENCH_TITLE} "VR GXM Benchmark"
+--- /dev/null
++++ b/native/arcade/latency_trace.h
+@@ -0,0 +1,65 @@
++#pragma once
++#include <array>
++#include <cstdint>
++#include <cstdio>
++#include <SDL3/SDL_timer.h>
++extern "C" {
++#include "../screen.h"
++}
++
++// All writes are on the game thread. The latch is correlated using the serial
++// assigned on submission. A skipped or superseded tick has no picture serial.
++struct LatencyTick {
++    uint32_t tick{}, serial{}, buttons{};
++    unsigned wheel{}, linked{}, sent{}, failed{}, peer_seat{};
++    uint32_t peer_frame{};
++    uint8_t peer_wheel{};
++    uint64_t menu{}, peek{}, begin{}, end{}, first_send{}, last_send{}, queued{}, latch{};
++};
++class LatencyTrace {
++    std::array<LatencyTick,600> rows{};
++    size_t count{};
++    LatencyTick *waiting{};
++    bool saved{};
++public:
++    LatencyTick *current{};
++    bool stock{};
++    LatencyTick *previous{}, *sending{};
++    void start(unsigned tick,bool race,bool linked,uint64_t menu) {
++        previous=current; current=nullptr;
++        if (!race || count==rows.size()) return;
++        current=&rows[count++];
++        current->tick=tick; current->linked=linked; current->menu=menu;
++    }
++    void collect() {
++        if (!waiting) return;
++        const auto observed=vr_screen_last_latch();
++        if (observed.serial==waiting->serial) waiting->latch=observed.observed_ns;
++        if (int32_t(observed.serial-waiting->serial)>=0) waiting=nullptr;
++    }
++    void picture(unsigned tick) {
++        collect();
++        if (!current || current->tick!=tick || current->serial) return;
++        current->queued=SDL_GetTicksNS();
++        current->serial=vr_screen_last_latch().serial+1;
++        waiting=current;
++    }
++    void save(bool finished=false) {
++        if (saved || !count || (!finished && (count<rows.size() || waiting || current))) return;
++        const char *tmp=stock ? "ux0:data/virtua-racing/stock-ticks.tmp" : "ux0:data/virtua-racing/latency-ticks.tmp";
++        FILE *f=fopen(tmp,"wb");
++        if (!f) return;
++        fputs("tick,linked,buttons,wheel,menu_ns,peek_ns,tick_begin_ns,tick_end_ns,first_udp_ns,last_udp_ns,sends,failed_sends,submit_return_ns,serial,latch_observed_ns,peer_seat,peer_board_tick,peer_wheel\n",f);
++        for (size_t i=0;i<count;++i) {
++            const auto &r=rows[i];
++            fprintf(f,"%u,%u,%u,%u,%llu,%llu,%llu,%llu,%llu,%llu,%u,%u,%llu,%u,%llu,%u,%u,%u\n",
++                r.tick,r.linked,r.buttons,r.wheel,(unsigned long long)r.menu,(unsigned long long)r.peek,
++                (unsigned long long)r.begin,(unsigned long long)r.end,(unsigned long long)r.first_send,
++                (unsigned long long)r.last_send,r.sent,r.failed,(unsigned long long)r.queued,r.serial,
++                (unsigned long long)r.latch,r.peer_seat,r.peer_frame,unsigned(r.peer_wheel));
++        }
++        bool ok=!ferror(f);
++        if (fclose(f)==0 && ok) saved=rename(tmp,stock ? "ux0:data/virtua-racing/stock-ticks.csv" : "ux0:data/virtua-racing/latency-ticks.csv")==0;
++    }
++};
++inline LatencyTrace latency;
+--- /dev/null
++++ b/native/arcade/latency_udp.cpp
+@@ -0,0 +1,16 @@
++#include "latency_trace.h"
++extern "C" {
++#include "third_party/arcade-lan/src/lan_udp.h"
++bool __real_lan_udp_send(lan_socket,lan_address,const void *,size_t);
++bool __wrap_lan_udp_send(lan_socket socket,lan_address to,const void *data,size_t size) {
++    const bool ok=__real_lan_udp_send(socket,to,data,size);
++    if (latency.sending) {
++        auto &r=*latency.sending;
++        if (ok) {
++            r.last_send=SDL_GetTicksNS();
++            if (!r.sent++) r.first_send=r.last_send;
++        } else ++r.failed;
++    }
++    return ok;
++}
++}
+--- a/native/arcade/linked_play.cpp
++++ b/native/arcade/linked_play.cpp
+@@ -2,6 +2,7 @@
+ #include "vita_sound_wait_trace.h"
+ #endif
+ #include "linked_play.h"
++#include "latency_trace.h"
+ #if defined(VR_LINK_SOUND_AB) || defined(VR_LINK_SOUND_ORACLE)
+ #include "vita_link_sound.h"
+ #endif
+@@ -125,7 +126,13 @@
+         int index=0;
+         for (size_t i=0;i<rooms.size();i++) if (rooms[i].room==selected) index=int(i);
+         if (!editing && session.role()==LAN_SEARCHING) {
+-            if (!navigated && !rooms.empty()) action=0;
++            if (!navigated && !rooms.empty()) {
++                action=0;
++                const auto pc=std::find_if(rooms.begin(),rooms.end(),[](const lan_room &r) {
++                    return r.desktop_host && !r.playing && r.devices<LAN_DEVICES;
++                });
++                if (pc!=rooms.end()) index=int(pc-rooms.begin());
++            }
+             if (pressed&(SCE_CTRL_DOWN|SCE_CTRL_UP)) navigated=true;
+             int slot=action<0 ? int(rooms.size())-action-1 : index;
+             const int total=int(rooms.size())+3;
+@@ -259,7 +266,10 @@
+     for (;;) {
+         const auto now=SDL_GetTicks();
+         session.update(now);
+-        if (!cabinet.update(session,now,machine)) return false;
++        latency.sending=latency.stock && latency.previous && !latency.previous->sent ? latency.previous : nullptr;
++        const bool ok=cabinet.update(session,now,machine);
++        latency.sending=nullptr;
++        if (!ok) return false;
+         const bool paused=cabinet.paused();
+ #ifdef VR_LAN_FRAME_PROFILE
+         bool lead=false;
+@@ -298,6 +308,8 @@
+     }
+ #endif
+ #ifdef VR_BOARD_TICK_PROFILE
++    if (before_tick) before_tick();
++    if (latency.current) latency.current->begin=SDL_GetTicksNS();
+     vr_tick_begin(machine,true);
+     cabinet.run_frame(machine,[this](model1 &m) {
+         auto *tick = vr_board_tick;
+@@ -337,7 +349,10 @@
+     const bool continued=machine.sound_work().continued;
+     const unsigned prior_lines=continued ? machine.vita_sound_worker_lines() : 0;
+ #endif
++    if (before_tick) before_tick();
++    if (latency.current) latency.current->begin=SDL_GetTicksNS();
+     cabinet.run_frame(machine);
++    if (latency.current) latency.current->end=SDL_GetTicksNS();
+ #ifdef VR_LINK_SOUND_CONTINUATION
+     const bool same_phase=machine.work_ram()[0x1138]==sound_phase;
+     machine.seal_linked_sound_frame(allow_continuation && machine.defer_vita_sound_tail && same_phase);
+@@ -361,7 +376,18 @@
+     const uint64_t board_end=vr_link_sample ? SDL_GetTicksNS() : 0;
+     if (vr_link_sample) { vr_link_sample->board+=board_end-board_begin; ++vr_link_sample->normal_ticks; }
+ #endif
++    if (latency.current) {
++        auto &r=*latency.current;
++        int peer=cabinet.host() ? 1 : 0;
++        if (cabinet.latest_peer_control(peer,r.peer_frame,r.peer_wheel)) r.peer_seat=unsigned(peer+1);
++    }
+     cup.update(machine, cabinet);
++    if (!latency.stock) {
++        latency.sending=latency.current;
++        cabinet.finish_frame(session,SDL_GetTicks(),machine);
++        latency.sending=nullptr;
++        session.update(SDL_GetTicks());
++    }
+ #ifdef VR_LAN_FRAME_PROFILE
+     if (vr_link_sample) vr_link_sample->cup+=SDL_GetTicksNS()-board_end;
+ #endif
+--- a/native/arcade/linked_play.h
++++ b/native/arcade/linked_play.h
+@@ -13,6 +13,7 @@
+     enum class Result { solo, race, exit };
+     Result lobby(model1 &machine, VitaMenu &menu, uint32_t fingerprint, bool test, unsigned test_host,
+                  const std::string &notice, std::string address);
++    std::function<void()> before_tick;
+     bool advance(model1 &machine);
+ #ifdef VR_LINK_DRIVE_REPORT
+     bool paused_during_step{};
+--- a/native/arcade/main.cpp
++++ b/native/arcade/main.cpp
+@@ -11,6 +11,7 @@
+ #include "vita_sound_wait_trace.h"
+ #endif
+ #include "linked_play.h"
++#include "latency_trace.h"
+ #if defined(VR_LINK_SOUND_AB) || defined(VR_LINK_SOUND_ORACLE)
+ #include "vita_link_sound.h"
+ #endif
+@@ -421,7 +422,8 @@
+     }
+ #ifdef VR_GXM_STAGE_TRACE
+     // Dedicated timing bubble runs the recorded Enhanced race on its first launch.
+-    if (!sanity) bench_pass=gpu_pass=true;
++    const bool stage_package=VitaEnhancedTrace::exists("app0:latency-stages.txt");
++    if (stage_package && !sanity) bench_pass=gpu_pass=true;
+     vita_stage_main=SDL_GetCurrentThreadID();
+ #endif
+     if (bench_pass) {
+@@ -802,11 +804,35 @@
+ #ifdef VR_LINK_SOUND_CONTINUATION
+     link.finish_pending_audio=finish_pending_audio;
+ #endif
++
++    SceCtrlData tick_pad{};
++    auto sample_live=[&] {
++
++        if (!interactive || script || solo_boot) return;
++        SceCtrlData fresh{};
++        if (sceCtrlPeekBufferPositive(0,&fresh,1)<=0) return;
++        if (latency.current) {
++            latency.current->peek=SDL_GetTicksNS();
++            latency.current->wheel=graphics.controls.right_stick ? fresh.rx : fresh.lx;
++            latency.current->buttons=fresh.buttons;
++        }
++        consumed_buttons &= fresh.buttons;
++        fresh.buttons &= ~consumed_buttons;
++        tick_pad=fresh;
++        constexpr unsigned scores=SCE_CTRL_SELECT | SCE_CTRL_SQUARE;
++        sample_pad(*machine,fresh,link.cabinet.active() && (fresh.buttons&scores)==scores,graphics.controls,camera);
++    };
++    latency.stock=VitaEnhancedTrace::exists("app0:stock-timing.txt");
++    link.cabinet.study_transport=!latency.stock;
++    if (!latency.stock) link.before_tick=sample_live;
+     uint64_t interval_board=0;
+     unsigned interval_steps=0;
+     for(int f=0;;) {
+         SceCtrlData menu_pad{};
++        latency.collect();
++        latency.save();
+         const bool have_pad=sceCtrlPeekBufferPositive(0,&menu_pad,1)>0;
++        const auto menu_ns=SDL_GetTicksNS();
+         if (have_pad) {
+             consumed_buttons &= menu_pad.buttons;
+             menu_pad.buttons &= ~consumed_buttons;
+@@ -922,6 +948,7 @@
+                 machine->set_arcade_draw_next(draw_tick);
+             }
+             ++f;
++            latency.start(f,!bench_pass && !compare && machine->work_ram()[0x1138]==0x14,link.cabinet.active(),menu_ns);
+             if (now>next_frame+3*frame_ns) next_frame=now;
+             next_frame+=frame_ns;
+ #ifdef VR_ENHANCED_GXM
+@@ -941,17 +968,14 @@
+                 pad.buttons=(input.coin?SCE_CTRL_SELECT:0)|(input.start?SCE_CTRL_START:0)|
+                     (input.up?SCE_CTRL_RIGHT:0)|(input.gas?SCE_CTRL_RTRIGGER:0)|(input.brake?SCE_CTRL_LTRIGGER:0);
+                 sample_pad(*machine,pad,false,graphics.controls,camera);
+-            } else if(have_pad && !solo_boot) sample_pad(*machine,menu_pad,viewing_scores,graphics.controls,camera);
+-            if(interactive && !link.cabinet.active()) {
+-                if(service_pending && machine->past_boot()){service_pulse=10;service_pending=false;}
+-                if(service_pulse>0){machine->m_inputs[0]&=~0x04;--service_pulse;}
+-                if(machine->in_test_menu_mode()) {
+-                    service_active=true;
+-                    if(menu_pad.buttons&SCE_CTRL_DOWN)machine->m_inputs[0]&=~0x08;
+-                    if(menu_pad.buttons&SCE_CTRL_START)machine->m_inputs[0]&=~0x04;
+-                } else if(service_active) {
+-                    service_active=false;
+-                    if(!save_solo(*machine,settings))sceClibPrintf("VR: could not save service settings\n");
++            }
++            if (latency.stock && interactive && !script && !solo_boot && have_pad) {
++                tick_pad=menu_pad;
++                sample_pad(*machine,menu_pad,viewing_scores,graphics.controls,camera);
++                if (latency.current) {
++                    latency.current->peek=menu_ns;
++                    latency.current->wheel=graphics.controls.right_stick ? menu_pad.rx : menu_pad.lx;
++                    latency.current->buttons=menu_pad.buttons;
+                 }
+             }
+             if (link.cabinet.active()) {
+@@ -1077,6 +1101,20 @@
+ #else
+                 const bool legacy_sample = sample_board;
+ #endif
++                if (!latency.stock) sample_live();
++                if(interactive && !link.cabinet.active()) {
++                    if(service_pending && machine->past_boot()){service_pulse=10;service_pending=false;}
++                    if(service_pulse>0){machine->m_inputs[0]&=~0x04;--service_pulse;}
++                    if(machine->in_test_menu_mode()) {
++                        service_active=true;
++                        if(tick_pad.buttons&SCE_CTRL_DOWN)machine->m_inputs[0]&=~0x08;
++                        if(tick_pad.buttons&SCE_CTRL_START)machine->m_inputs[0]&=~0x04;
++                    } else if(service_active) {
++                        service_active=false;
++                        if(!save_solo(*machine,settings))sceClibPrintf("VR: could not save service settings\n");
++                    }
++                }
++                if (latency.current) latency.current->begin=SDL_GetTicksNS();
+                 if (compare_smooth && (phase==0x12 || phase==0x14) && f%4==0) {
+                     machine->run_frame();
+                     const double fraction=double((f/4)%4)*0.25;
+@@ -1109,6 +1147,7 @@
+                         reports.submit(startup_path,nullptr,log);
+                     }
+                 } else machine->run_frame();
++                if (latency.current) latency.current->end=SDL_GetTicksNS();
+ #ifdef VR_BOARD_TICK_PROFILE
+                 vr_tick_end(*machine);
+ #endif
+@@ -1591,6 +1630,7 @@
+             if (machine->m_g3.handed!=handed_before)
+                 vita_cpu_stages.record=uint64_t(machine->m_g3.rec_ms*1e6+0.5);
+ #endif
++            latency.picture(f);
+             if (bench_pass && !sanity) enhanced_trace.submit(phase,f,interval_steps,interval_board,vr_enhanced_model_ns,
+                 gpu ? gpu->enhanced_vertices_ns-vertex_before : 0,draw_finished-draw_started,
+                 composed && present_enabled && enhanced && machine->m_g3.handed!=handed_before);
+@@ -1725,6 +1765,11 @@
+ #ifdef VR_ENHANCED_GXM
+     if (bench_pass && !sanity && (!vr_screen_acquire() || !enhanced_trace.finish(pair_id,finish_time))) result_code=24;
+ #endif
++    if (latency.current || !bench_pass) {
++        if (vr_screen_acquire()) latency.collect();
++        latency.save(true);
++    }
++    if (link.cabinet.active()) sceClibPrintf("VR latency: reconstructed %llu intervening input ticks\n",link.cabinet.recovered_controls());
+     stalls.finish();
+     if (!reports.finish()) {
+         sceClibPrintf("VR could not save all session reports\n");
+--- a/native/arcade/vita_enhanced_cost.h
++++ b/native/arcade/vita_enhanced_cost.h
+@@ -5,7 +5,7 @@
+ #include <SDL3/SDL_timer.h>
+ #include <SDL3/SDL_thread.h>
+ struct VitaCpuStages {
+-    uint64_t record{},sort{},tiles{},hud_main{},hud_worker{},layer_join{},target_wait{};
++    uint64_t record{},sort{},tiles{},hud_main{},hud_worker{},layer_join{},target_wait{},vertex_bytes{};
+ };
+ inline VitaCpuStages vita_cpu_stages{};
+ inline SDL_ThreadID vita_stage_main{};
+--- a/native/arcade/vita_enhanced_mesh.inc
++++ b/native/arcade/vita_enhanced_mesh.inc
+@@ -60,7 +60,8 @@
+     return count;
+ }
+ 
+-bool emit_enhanced_quad(const gpu3d_poly &poly,EnhancedSlot &slot,VertexWriter &writer) {
++template<class Writer>
++bool emit_enhanced_quad(const gpu3d_poly &poly,EnhancedSlot &slot,Writer &writer) {
+     std::array<ScreenPoint,12> points;
+     int count=clip_enhanced(poly,points);
+     if (count<0) return false;
+@@ -102,10 +103,16 @@
+ }
+ 
+ #ifdef VR_GXM_FUSED_MESH
+-bool pack_sorted_mesh(size_t count,const VitaBatchAt &batch_at,bool blend_shadows) {
+-    if (!begin_enhanced_mesh()) return false;
+-    auto &slot=enhanced_slots[enhanced_slot];
+-    VertexWriter writer(*this,slot.verts());
++// EnhancedSlot allocates mapped CDRAM. Only the producer writes this slot
++// until the existing display-worker handoff. The next sorted walk waits for
++// completion before it touches the shared atlas or reuses any vertex memory.
++struct DirectWriter {
++    Vertex *cursor;
++    Vertex *next_quad() { auto *quad=cursor; cursor+=4; return quad; }
++    void flush() { __atomic_thread_fence(__ATOMIC_RELEASE); }
++};
++template<class Writer>
++bool emit_sorted_mesh(size_t count,const VitaBatchAt &batch_at,bool blend_shadows,EnhancedSlot &slot,Writer &writer) {
+     for (size_t n=0;n<count;++n) {
+         const auto batch=batch_at(n);
+         if (batch.y2<batch.y1) continue;
+@@ -155,4 +162,14 @@
+     writer.flush();
+     return true;
+ }
++bool pack_sorted_mesh(size_t count,const VitaBatchAt &batch_at,bool blend_shadows) {
++    if (!begin_enhanced_mesh()) return false;
++    auto &slot=enhanced_slots[enhanced_slot];
++    if (vr_direct_vertex_writes()) {
++        DirectWriter writer{slot.verts()};
++        return emit_sorted_mesh(count,batch_at,blend_shadows,slot,writer);
++    }
++    VertexWriter writer(*this,slot.verts());
++    return emit_sorted_mesh(count,batch_at,blend_shadows,slot,writer);
++}
+ #endif
+--- a/native/arcade/vita_enhanced_trace.h
++++ b/native/arcade/vita_enhanced_trace.h
+@@ -91,8 +91,9 @@
+         collect();
+         vr_bench_wait_timing=false;
+ #ifdef VR_GXM_STAGE_TRACE
+-        const char *path="ux0:data/virtua-racing/gxm-" VR_ENHANCED_RUN_ID "-stages.csv";
+-        const char *tmp="ux0:data/virtua-racing/gxm-" VR_ENHANCED_RUN_ID "-stages.tmp";
++        const bool triple=vr_screen_buffer_count()==3;
++        const char *path=vr_direct_vertex_writes() ? "ux0:data/virtua-racing/latency-direct-stages.csv" : triple ? "ux0:data/virtua-racing/latency-three-stages.csv" : "ux0:data/virtua-racing/latency-two-stages.csv";
++        const char *tmp=vr_direct_vertex_writes() ? "ux0:data/virtua-racing/latency-direct-stages.tmp" : triple ? "ux0:data/virtua-racing/latency-three-stages.tmp" : "ux0:data/virtua-racing/latency-two-stages.tmp";
+ #else
+         const char *path=trial ? "ux0:data/virtua-racing/gxm-" VR_ENHANCED_RUN_ID "-trial.csv" : "ux0:data/virtua-racing/gxm-" VR_ENHANCED_RUN_ID "-control.csv";
+         const char *tmp=trial ? "ux0:data/virtua-racing/gxm-" VR_ENHANCED_RUN_ID "-trial.tmp" : "ux0:data/virtua-racing/gxm-" VR_ENHANCED_RUN_ID "-control.tmp";
+@@ -102,7 +103,7 @@
+         if (!out) return false;
+         fputs("phase,tick,updates,direct,panel_hz,gap_refreshes,board_ns,sound_join_ns,model_prep_ns,vertex_pack_ns,draw_ns,display_wait_ns,gxm_submit_ns,gpu_fence_ns,pair_id,finish_time",out);
+ #ifdef VR_GXM_STAGE_TRACE
+-        fputs(",record_ns,sort_ns,tile_decode_ns,hud_main_ns,hud_worker_ns,layer_join_ns,target_wait_ns,scene_begin_ns,cabinet_fence_ns,resolve_fence_ns,panel_fence_ns",out);
++        fputs(",record_ns,sort_ns,tile_decode_ns,hud_main_ns,hud_worker_ns,layer_join_ns,target_wait_ns,scene_begin_ns,cabinet_fence_ns,resolve_fence_ns,panel_fence_ns,emitted_vertex_bytes",out);
+ #endif
+         fputc('\n',out);
+         unsigned grid=0,drive=0,gpu_grid=0,gpu_drive=0;
+@@ -115,7 +116,7 @@
+ #ifdef VR_GXM_STAGE_TRACE
+             for (uint64_t ns : {r.cpu.record,r.cpu.sort,r.cpu.tiles,r.cpu.hud_main,r.cpu.hud_worker,
+                                 r.cpu.layer_join,r.cpu.target_wait,r.gpu.scene_begin,r.gpu.cabinet_fence,
+-                                r.gpu.resolve_fence,r.gpu.panel_fence})
++                                r.gpu.resolve_fence,r.gpu.panel_fence,r.cpu.vertex_bytes})
+                 fprintf(out,",%llu",(unsigned long long)ns);
+ #endif
+             fputc('\n',out);
+--- a/native/arcade/vita_gpu_present.inc
++++ b/native/arcade/vita_gpu_present.inc
+@@ -21,7 +21,7 @@
+ std::vector<int> display_layers;
+ SceGxmTexture composed{};
+ struct Output { void *base=nullptr; SceGxmColorSurface surface{}; };
+-std::array<Output,2> outputs;
++std::array<Output,3> outputs;
+ int prepared_target=-1;
+ bool present_ready=false, tried_present=false, display_pending=false;
+ SceGxmColorSurface *display_out=nullptr;
+@@ -361,6 +361,9 @@
+     enhanced_target=pack_sorted_mesh(count,batch_at,blend_shadows);
+     enhanced_vertices_ns+=SDL_GetTicksNS()-start;
+     if (!enhanced_target) return false;
++#ifdef VR_GXM_STAGE_TRACE
++    if (vita_stage_active) vita_cpu_stages.vertex_bytes+=enhanced_slots[enhanced_slot].quads*4*sizeof(Vertex);
++#endif
+     frame_polys.clear(); frame_spans.clear(); frame_edges.clear();
+     first_row=top; after_row=bottom+1; prepared_target=target_id;
+     return true;
+--- a/native/screen.c
++++ b/native/screen.c
+@@ -2,6 +2,7 @@
+ #ifdef __vita__
+ #include <psp2/display.h>
+ #include <string.h>
++#include <stdio.h>
+ #include <math.h>
+ #include <arm_neon.h>
+ #include <psp2/kernel/clib.h>
+@@ -12,12 +13,16 @@
+ static int back;
+ static bool pending;
+ static uint64_t last_scale_ns;
+-static SceUID blocks[2]={-1,-1};
++static SceUID blocks[3]={-1,-1,-1};
++static int buffer_count=2;
++int vr_screen_buffer_count(void) { return buffer_count; }
++static bool direct_vertices;
++bool vr_direct_vertex_writes(void) { return direct_vertices; }
+ static bool display_used;
+ // Some display providers retain the submitted address after successful blanking.
+ // This black surface remains mapped until the process and its display are gone.
+ static uint32_t blank_pixels[480*272] __attribute__((aligned(4096)));
+-static SceDisplayFrameBuf buffers[2];
++static SceDisplayFrameBuf buffers[3];
+ VRPacing vr_display_pacing;
+ VRPacing vr_prerace_pacing;
+ static VRDisplayLatch latest_latch;
+@@ -93,12 +98,14 @@
+ 
+ bool vr_screen_owns_buffer(const void *address)
+ {
+-    return address && (address==buffers[0].base || address==buffers[1].base);
++    for (int i=0;address && i<buffer_count;++i)
++        if (address==buffers[i].base) return true;
++    return false;
+ }
+ 
+ static void release_display_blocks(const void *front)
+ {
+-    for (int i=0;i<2;++i) {
++    for (int i=0;i<buffer_count;++i) {
+         if (blocks[i]>=0 && (!front || front!=buffers[i].base) && sceKernelFreeMemBlock(blocks[i])>=0) {
+             blocks[i]=-1;
+             buffers[i]=(SceDisplayFrameBuf){0};
+@@ -123,7 +130,7 @@
+         display_used=false;
+     }
+     release_display_blocks(front.base);
+-    return blocks[0]<0 && blocks[1]<0;
++    return blocks[0]<0 && blocks[1]<0 && blocks[2]<0;
+ }
+ 
+ static int submit_display(void)
+@@ -156,7 +163,13 @@
+     pending=false;
+     paced_submit=paced_latched=false;
+     latest_latch=(VRDisplayLatch){0};
+-    for (int i=0;i<2;i++) {
++    FILE *writer=fopen("app0:direct-ring.txt","rb");
++    direct_vertices=writer!=NULL;
++    if (writer) fclose(writer);
++    FILE *marker=fopen("app0:three-buffers.txt","rb");
++    buffer_count=marker ? 3 : 2;
++    if (marker) fclose(marker);
++    for (int i=0;i<buffer_count;i++) {
+         const size_t size=(WIDTH*HEIGHT*4+0x3ffff) & ~(size_t)0x3ffff;
+         blocks[i]=sceKernelAllocMemBlock("VR display",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,size,NULL);
+         void *mem=NULL;
+@@ -195,14 +208,17 @@
+ #ifdef VR_ENHANCED_GXM
+     if (wait_start) vr_bench_display_wait_ns+=SDL_GetTicksNS()-wait_start;
+ #endif
++    latest_latch.observed_ns=0;
+     ++latest_latch.serial;
+     latest_latch.refresh=refresh;
+     if (measuring_latches()) {
+         if (sceDisplayGetFrameBuf(&front,SCE_DISPLAY_SETBUF_IMMEDIATE)<0) return false;
+-        record_latch_at(refresh,paced_latched ? paced_time : SDL_GetTicksNS(),front.base==buffers[back].base);
++        const uint64_t when=paced_latched ? paced_time : SDL_GetTicksNS();
++        if (front.base==buffers[back].base) latest_latch.observed_ns=when;
++        record_latch_at(refresh,when,front.base==buffers[back].base);
+     }
+     paced_latched=false;
+-    back^=1;
++    back=(back+1)%buffer_count;
+     surface->pixels=buffers[back].base;
+     pending=false;
+     return true;
+@@ -451,7 +467,7 @@
+     }
+     /* SDL has flushed all commands and the display now scans the submitted
+        buffer. The next frame can be drawn directly in the other CDRAM block. */
+-    back^=1;
++    back=(back+1)%buffer_count;
+     surface->pixels=buffers[back].base;
+     return true;
+ }
+--- a/native/screen.h
++++ b/native/screen.h
+@@ -5,8 +5,10 @@
+ #include "pacing.h"
+ extern VRPacing vr_display_pacing;
+ extern VRPacing vr_prerace_pacing;
+-typedef struct { uint32_t serial,refresh; } VRDisplayLatch;
++typedef struct { uint32_t serial,refresh; uint64_t observed_ns; } VRDisplayLatch;
+ VRDisplayLatch vr_screen_last_latch(void);
++int vr_screen_buffer_count(void);
++bool vr_direct_vertex_writes(void);
+ bool vr_screen_acquire(void);
+ /* Set a single game picture's earliest submission refresh after acquire. */
+ void vr_screen_schedule_refresh(uint32_t refresh);
+--- a/reference/model1-recomps/src/host/lan_session.h
++++ b/reference/model1-recomps/src/host/lan_session.h
+@@ -135,6 +135,13 @@
+ 	{
+ 		return m_device && lan_game_started(m_device.get(), settings.data(), &size, nullptr);
+ 	}
++    void combine_blocks(bool enabled) { lan_combine_blocks(m_device.get(),enabled); }
++    bool keep_blocks(bool enabled) { return lan_keep_blocks(m_device.get(),enabled); }
++    std::span<const uint8_t> next_block(int seat,uint32_t &cursor) const {
++        const uint8_t *bytes=nullptr;
++        const size_t length=lan_next_block(m_device.get(),seat,&cursor,&bytes);
++        return {bytes,length};
++    }
+ 	void publish(std::span<const uint8_t> bytes)
+ 	{
+ 		if (m_device) lan_publish(m_device.get(), bytes.data(), bytes.size());
+--- a/reference/model1-recomps/src/host/main.cpp
++++ b/reference/model1-recomps/src/host/main.cpp
+@@ -3303,6 +3303,11 @@
+ 		return action;
+ 	};
+ 	auto finish_frame = [&](bool lan_boot_frame, uint64_t sim_ns) {
++		if (network_cabinet.active() && host_game().name == "vr") {
++			const auto now = SDL_GetTicks();
++			network_cabinet.finish_frame(lan, now, cabinets[0]->machine);
++			lan.update(now);
++		}
+ 		if (lan_boot_frame) ++lan_boot_frames;
+ 		const bool boot_complete = lan_booting && cabinets[0]->game->local_boot_complete(cabinets[0]->machine);
+ 		if (boot_complete) {
+@@ -3385,7 +3390,8 @@
+ #endif
+ 		if (perf_enabled) ++perf_loops;
+ 		const uint64_t lan_now = SDL_GetTicks();
+-		lan.status(!network_cabinet.active() && cabinets[0]->game->can_join_local_cabinet() ? 1 : 0);
++		if (!network_cabinet.active())
++			lan.status(cabinets[0]->game->can_join_local_cabinet() ? 1 : 0);
+ 		lan.update(lan_now);
+ #ifdef __ANDROID__
+ 		const bool lan_active = lan.role() != LAN_OFF;
+--- a/reference/model1-recomps/src/host/model1_lan.h
++++ b/reference/model1-recomps/src/host/model1_lan.h
+@@ -1,6 +1,6 @@
+ #pragma once
+ #include "lan_session.h"
+-#include "../machine/link_compact.h"
++#include "../machine/link_delta.h"
+ #include "../machine/model1.h"
+ #include <bit>
+ 
+@@ -60,14 +60,34 @@
+ 		m_pause_epoch = 0;
+ 		m_resume_requested = false;
+ 		m_next_publish = 0;
++		m_block_cursors={}; m_recovered_controls=0;
++        m_history_ready=session.keep_blocks(study_transport && m_offer_compact);
++        m_delta_sender = {};
++        m_delta_readers = {};
++        m_capabilities = 0; m_offer_until = 0; m_use_delta = false;
++        m_inputs = {}; m_received_inputs = {}; m_wire_phase = 0; m_last_wire_phase = 0xff;
++        m_finish_publish = false;
++        m_compact = false;
+ 		m_published_frame = UINT64_MAX;
+ 		return true;
+ 	}
+ 	void attach(model1 &machine) { machine.enable_link({}, true); }
++    bool latest_peer_control(int seat,uint32_t &frame,uint8_t &steer) const {
++        if (!connected(seat) || seat==m_player-1 || !m_peers[seat].available() || !m_received_inputs[seat].count) return false;
++        frame=m_peers[seat].frame();
++        steer=m_received_inputs[seat].rows[0][0];
++        return true;
++    }
++    unsigned long long recovered_controls() const { return m_recovered_controls; }
++    bool study_transport=true;
+ 	bool update(lan_session &session, uint64_t now, model1 &machine)
+ 	{
+ 		if (!active()) return true;
+-		if (m_offer_compact) session.status(model1_link::compact_status);
++		if (m_offer_compact) m_wire_phase = machine.work_ram()[0x1138];
++		if (m_offer_compact) {
++            if (!m_offer_until) m_offer_until=now+1000;
++            session.status(m_history_ready && now<m_offer_until ? model1_link::delta::offer : model1_link::compact_status);
++        }
+ 		auto *board = machine.link();
+ 		if (board && board->ticks()) m_running = true;
+ 		std::array<lan_member, LAN_DEVICES> roster;
+@@ -82,19 +102,18 @@
+ 		if (!m_received) { m_last_packet.fill(now); m_last_progress.fill(now); m_received = true; }
+ 		for (int i = 0; i < m_count; i++) {
+ 			if (i == m_player - 1 || !(m_active_mask & (1u << i))) continue;
++			if (m_history_ready) {
++				for (;;) {
++					const auto block = session.next_block(i, m_block_cursors[i]);
++					if (block.empty()) break;
++					take_snapshot(i, now, block);
++				}
++				// A block can precede ring allocation during START. Once caught up,
++				// an empty ring means there is no new board state to decode.
++				if (m_block_cursors[i] || m_peers[i].available()) continue;
++			}
+ 			std::array<uint8_t, LAN_BLOCK_MOST> storage;
+-			const auto wire = session.block(i, storage);
+-			model1_link::full_message decoded;
+-			const auto bytes = model1_link::unpack_message(wire, decoded);
+-			const bool had_packet = m_peers[i].available();
+-			const uint32_t previous_frame = m_peers[i].frame();
+-			const bool has_extra = bytes.size() == model1_link::PACKET_SIZE + race_data{}.size();
+-			const auto packet = std::span(bytes).first(has_extra ? model1_link::PACKET_SIZE : bytes.size());
+-			if (m_peers[i].take(packet)) {
+-				if (has_extra) std::copy_n(bytes.begin()+model1_link::PACKET_SIZE, m_extra[i].size(), m_extra[i].begin());
+-				m_last_packet[i] = now;
+-				if (!had_packet || previous_frame != m_peers[i].frame()) m_last_progress[i] = now;
+-			}
++			take_snapshot(i, now, session.block(i, storage));
+ 		}
+ 		if (paused()) m_last_progress.fill(now);
+ 		if (!host()) {
+@@ -135,6 +154,47 @@
+ 			else if (m_pause_step >= 2 && now - m_step_started >= 1000)
+ 				set_pause_step(m_pause_step == 4 ? 0 : m_pause_step + 1, now);
+ 		}
++        // New peers advertise for one second and remember the offers until the
++        // frozen game ends. An old compact peer resumes M1LZ after the probe.
++        for (int i=0;i<m_count;++i)
++            if (members[i].status==model1_link::delta::offer) m_capabilities|=1u<<i;
++        m_use_delta=study_transport && m_offer_compact && m_capabilities==((1u<<m_count)-1);
++        session.combine_blocks(m_use_delta && host());
++        m_compact=m_offer_compact && std::all_of(members.begin(),members.end(),[](const auto &m) {
++            return m.status==model1_link::compact_status || m.status==model1_link::delta::offer;
++        });
++		publish(session,now,board);
++		return true;
++	}
++	void finish_frame(lan_session &session, uint64_t now, model1 &machine)
++	{
++        m_wire_phase = machine.work_ram()[0x1138];
++		m_finish_publish = true;
++		publish(session,now,machine.link());
++	}
++private:
++    void take_snapshot(int i,uint64_t now,std::span<const uint8_t> wire) {
++			model1_link::full_message decoded;
++			model1_link::delta::history history;
++            const bool is_delta=wire.size()>=4 && std::equal(wire.begin(),wire.begin()+4,"M1LT");
++            const auto bytes = is_delta ? m_delta_readers[i].decode(wire,m_generation,i+1,decoded,history)
++                                        : model1_link::unpack_message(wire, decoded);
++			const bool had_packet = m_peers[i].available();
++			const uint32_t previous_frame = m_peers[i].frame();
++			const bool has_extra = bytes.size() == model1_link::PACKET_SIZE + race_data{}.size();
++			const auto packet = std::span(bytes).first(has_extra ? model1_link::PACKET_SIZE : bytes.size());
++			if (m_peers[i].take(packet)) {
++                m_received_inputs[i]=is_delta ? history : model1_link::delta::history{};
++                const uint32_t advance=m_peers[i].frame()-previous_frame;
++                if (is_delta && had_packet && advance>1 && advance<=history.count)
++                    m_recovered_controls+=advance-1;
++				if (has_extra) std::copy_n(bytes.begin()+model1_link::PACKET_SIZE, m_extra[i].size(), m_extra[i].begin());
++				m_last_packet[i] = now;
++				if (!had_packet || previous_frame != m_peers[i].frame()) m_last_progress[i] = now;
++			}
++    }
++	void publish(lan_session &session, uint64_t now, m1comm *board)
++	{
+ 		if (board && board->ready() && board->snapshot()[1] == role() &&
+ 			(now >= m_next_publish || board->ticks() != m_published_frame)) {
+ 			if (m_published_frame == UINT64_MAX)
+@@ -148,21 +208,23 @@
+ 				std::copy(m_extra[m_player-1].begin(), m_extra[m_player-1].end(), with_scores.begin()+packet.size());
+ 				data = with_scores;
+ 			}
+-			// Old cabinets advertise only the lobby status values 0 or 1.
+-			// Wait for the entire frozen roster before switching representation.
+-			const bool compact = m_offer_compact && std::all_of(members.begin(), members.end(),
+-				[](const auto &member) { return member.status == model1_link::compact_status; });
+ 			model1_link::compact_buffer encoded;
+-			session.publish(compact ? model1_link::pack_message(data, encoded) : data);
+-			m_next_publish = now + 16;
++			if (m_use_delta) {
++				// Send a recovery key at each phase change and while a tick is stalled.
++				// Moving menu and grid ticks can use the normal periodic recovery keys.
++				const bool key = m_last_wire_phase != m_wire_phase || m_published_frame == board->ticks();
++				session.publish(m_delta_sender.encode(data, m_inputs, key));
++				m_last_wire_phase = m_wire_phase;
++			} else session.publish(m_compact ? model1_link::pack_message(data, encoded) : data);
++			m_next_publish = now + (m_finish_publish ? 64 : 16);
+ 			m_published_frame = board->ticks();
+ 		} else if (now >= m_next_publish) {
+ 			// arcade-lan needs peer heartbeats even before the ROM enables its board.
+ 			session.publish({});
+ 			m_next_publish = now + 16;
+ 		}
+-		return true;
+-	}
++	}
++public:
+ 	bool ready_for_frame(model1 &machine, bool *lead_limited = nullptr) const
+ 	{
+ 		const auto *board = machine.link();
+@@ -203,7 +265,10 @@
+ 	template<class VblankExchange>
+ 	void run_frame(model1 &machine, VblankExchange exchange_at_vblank)
+ 	{
+-		for (int line = 0; line < model1::FRAME_LINES; line++) {
++        if (m_offer_compact)
++            m_inputs.push({machine.m_analog_inputs[0],machine.m_analog_inputs[1],machine.m_analog_inputs[2],
++                           machine.m_inputs[0],machine.m_inputs[1],machine.m_inputs[2]});
++        for (int line = 0; line < model1::FRAME_LINES; line++) {
+ 			if (line == model1::FRAME_VBLANK) exchange_at_vblank(machine);
+ 			machine.run_scanline();
+ 		}
+@@ -220,9 +285,21 @@
+ 		m_pause_step = step;
+ 		++m_pause_epoch;
+ 		m_step_started = now;
++		m_next_publish = 0;
+ 	}
+ 	int m_player = 0, m_count = 0;
+ 	unsigned m_max_lead = 0;
++	std::array<uint32_t,m1comm::max_cabinets> m_block_cursors{};
++    model1_link::delta::encoder m_delta_sender;
++    std::array<model1_link::delta::decoder,m1comm::max_cabinets> m_delta_readers{};
++    std::array<model1_link::delta::history,m1comm::max_cabinets> m_received_inputs{};
++    model1_link::delta::history m_inputs;
++    unsigned m_capabilities{};
++    uint64_t m_offer_until{};
++    unsigned long long m_recovered_controls{};
++    bool m_use_delta{}, m_history_ready{};
++    uint8_t m_wire_phase{}, m_last_wire_phase{0xff};
++    bool m_finish_publish = false, m_compact = false;
+ 	bool m_send_extra = false, m_offer_compact = false;
+ 	std::array<race_data,m1comm::max_cabinets> m_extra{};
+ 	uint32_t m_generation = 0, m_sequence = 0;
+--- /dev/null
++++ b/reference/model1-recomps/src/machine/link_delta.h
+@@ -0,0 +1,223 @@
++#pragma once
++#include "link_compact.h"
++#include <bit>
++#include <vector>
++#include <string_view>
++
++// The board consumes a complete record at vblank. This representation preserves
++// every byte including the cup scores. Only the wire encoding uses an anchor.
++namespace model1_link::delta {
++constexpr uint8_t offer = 0xab;
++constexpr size_t limit = 1024;
++using wire = std::array<uint8_t,limit>;
++using controls = std::array<uint8_t,6>;
++struct history {
++    std::array<controls,3> rows{}; // newest first
++    unsigned count{};
++    void push(const controls &c) {
++        rows[2]=rows[1]; rows[1]=rows[0]; rows[0]=c;
++        count=std::min(3u,count+1);
++    }
++};
++inline void append_history(std::vector<uint8_t> &out,const history &inputs) {
++    controls previous{128,56,56,255,255,255};
++    for (unsigned tick=0;tick<inputs.count;++tick) {
++        const auto &row=inputs.rows[tick];
++        uint8_t changes=0;
++        for (unsigned i=0;i<row.size();++i) if (row[i]!=previous[i]) changes|=1u<<i;
++        out.push_back(changes);
++        for (unsigned i=0;i<row.size();++i) if (changes&(1u<<i)) out.push_back(row[i]);
++        previous=row;
++    }
++}
++
++struct reader {
++    bytes_view data;
++    bool read(uint8_t &b) {
++        if (data.empty()) return false;
++        b=data.front(); data=data.subspan(1); return true;
++    }
++    bool history_into(history &h,unsigned count) {
++        h.count=count;
++        controls row{128,56,56,255,255,255};
++        for (unsigned tick=0;tick<count;++tick) {
++            uint8_t mask;
++            if (!read(mask) || mask>=64) return false;
++            for (unsigned i=0;i<row.size();++i) if ((mask&(1u<<i)) && !read(row[i])) return false;
++            h.rows[tick]=row;
++        }
++        return true;
++    }
++};
++
++// Each 64-byte group contains eight subgroups. Omit entirely unchanged
++// subgroups, then send the replacement bytes in order.
++inline void differences(bytes_view src,bytes_view base,std::vector<uint8_t> &out) {
++    static_assert(max_message_size - header_size <= 8 * 64);
++    const size_t present = out.size();
++    out.push_back(0);
++    for (size_t group=header_size;group<src.size();group+=64) {
++        const size_t flags=out.size();
++        out.push_back(0);
++        for (size_t j=0;j<8 && group+8*j<src.size();++j) {
++            size_t pos=group+8*j;
++            uint8_t mask=0;
++            for (unsigned k=0;k<8 && pos+k<src.size();++k)
++                if (src[pos+k]!=base[pos+k]) mask|=1u<<k;
++            if (!mask) continue;
++            out[flags]|=uint8_t(1u<<j);
++            out.push_back(mask);
++            for (unsigned k=0;k<8;++k) if (mask&(1u<<k)) out.push_back(src[pos+k]);
++        }
++        if (out[flags])
++            out[present] |= uint8_t(1u << ((group - header_size) / 64));
++        else
++            out.pop_back();
++    }
++}
++inline bool apply(reader &r,std::span<uint8_t> dst) {
++    uint8_t present;
++    if (!r.read(present)) return false;
++    for (size_t group=header_size;group<dst.size();group+=64) {
++        if (!(present & (1u << ((group - header_size) / 64)))) continue;
++        uint8_t flags;
++        if (!r.read(flags)) return false;
++        for (unsigned j=0;j<8;++j) if (flags&(1u<<j)) {
++            const size_t pos=group+8*j;
++            uint8_t mask;
++            if (pos>=dst.size() || !r.read(mask) || !mask) return false;
++            for (unsigned k=0;k<8;++k) if (mask&(1u<<k)) {
++                if (pos+k>=dst.size() || !r.read(dst[pos+k])) return false;
++            }
++        }
++    }
++    return true;
++}
++
++// Some cabinet matrix components are repeated in the same record. XORing each
++// against an earlier byte makes those repeats stationary. The reverse walk in
++// the encoder and forward walk in the decoder work for all possible values.
++inline constexpr std::pair<unsigned,unsigned> pairs[]={{92,82},{93,83},{99,95},{110,98},{111,99},{112,100},{113,101},{144,82},{145,83},{155,71},{159,75},{163,79},{167,155},{168,156},{169,157},{170,158},{171,159},{175,163},{179,71},{183,159},{187,79},{191,179},{194,182},{195,183},{199,187},};
++inline void transform(full_message &data,bool restore) {
++    if (restore) for (auto [to,from]:pairs) data[to]^=data[from];
++    else for (auto i=std::size(pairs);i--;) data[pairs[i].first]^=data[pairs[i].second];
++}
++
++struct stored {
++    full_message data{};
++    size_t size{};
++    uint32_t sequence{};
++};
++inline uint32_t seq_delta(uint32_t seq,uint32_t frame) {
++    const uint32_t diff=seq-frame;
++    return (diff<<1) ^ (0u-(diff>>31));
++}
++inline void append_u32(std::vector<uint8_t> &out,uint32_t n) {
++    for (unsigned i=0;i<4;++i) out.push_back(uint8_t(n>>(8*i)));
++}
++class encoder {
++    std::array<stored,4> past{};
++    std::vector<uint8_t> out;
++public:
++    bytes_view encode(bytes_view raw,const history &inputs,bool force_key=false) {
++        if ((raw.size()!=PACKET_SIZE && raw.size()!=max_message_size) || inputs.count>3 ||
++            raw[5]<1 || raw[5]>8 || raw[4]!=3 || raw[21] || raw[22] || raw[23]) return raw;
++        const uint32_t seq=get32(raw.data()+12),frame=get32(raw.data()+24);
++        full_message now{};
++        std::copy(raw.begin(),raw.end(),now.begin());
++        transform(now,false);
++        // Include a replacement wherever any of the four possible bases
++        // differs. A receiver can use the newest base it actually received.
++        bool key = force_key || seq % 12 == 0;
++        for (unsigned age = 1; age <= past.size(); ++age) {
++            const auto &base = past[(seq - age) % past.size()];
++            if (base.sequence != seq - age || base.size != raw.size()) key = true;
++        }
++        bool meta=raw[6]!=1 || raw[7] || get32(raw.data()+16)!=0;
++        out.clear(); out.reserve(768);
++        for (char c:std::string_view("M1LT")) out.push_back(uint8_t(c));
++        out.push_back(uint8_t(raw[5]-1)|((raw.size()==max_message_size)<<3)|(key<<4)|(meta<<5)|(inputs.count<<6));
++        append_u32(out,get32(raw.data()+8)); append_u32(out,frame);
++        uint32_t diff=seq_delta(seq,frame);
++        do {uint8_t b=uint8_t(diff&127); diff>>=7; out.push_back(b|(diff?128:0));} while(diff);
++        out.push_back(raw[20]);
++        if(meta){out.push_back(raw[6]);out.push_back(raw[7]);append_u32(out,get32(raw.data()+16));}
++        append_history(out,inputs);
++        if(key){
++            compact_buffer cache;
++            const auto encoded=pack_message(bytes_view(now).first(raw.size()),cache);
++            out.push_back(encoded[3]=='Z');out.insert(out.end(),encoded.begin()+header_size,encoded.end());
++        } else {
++            full_message base=now;
++            for (size_t i = header_size; i < raw.size(); ++i)
++                if (now[i] != past[0].data[i] || now[i] != past[1].data[i] ||
++                    now[i] != past[2].data[i] || now[i] != past[3].data[i])
++                    base[i] ^= 1;
++            differences(bytes_view(now).first(raw.size()),base,out);
++        }
++        past[seq % past.size()] = {now, raw.size(), seq};
++        return out;
++    }
++};
++class decoder {
++    // Extra slots preserve usable bases during reordering.
++    std::array<stored,8> past{};
++public:
++    bytes_view decode(bytes_view data,uint32_t generation,unsigned seat,full_message &raw,history &inputs) {
++        if(data.size()<16 || data.size()>limit || !std::equal(data.begin(),data.begin()+4,"M1LT"))return {};
++        const uint8_t flags=data[4];
++        if((flags&7)+1u!=seat || generation!=get32(data.data()+5))return {};
++        const size_t size=(flags&8)?max_message_size:PACKET_SIZE;
++        const uint32_t frame=get32(data.data()+9);
++        reader r{data.subspan(13)};
++        uint32_t diff=0;
++        for(unsigned shift=0;;shift+=7) {
++            uint8_t b;
++            if(!r.read(b) || (shift==28 && b>15))return {};
++            diff|=uint32_t(b&127)<<shift;
++            if(!(b&128))break;
++        }
++        const uint32_t seq=frame+((diff>>1)^(0u-(diff&1)));
++        uint8_t mask,status=1,pause=0;
++        uint32_t epoch=0;
++        if(!r.read(mask) || !(mask&1))return {};
++        if(flags&32){
++            if(!r.read(status) || !r.read(pause) || pause>4 || r.data.size()<4)return {};
++            epoch=get32(r.data.data());r.data=r.data.subspan(4);
++        }
++        history incoming{};
++        if(!r.history_into(incoming,flags>>6))return {};
++        if(flags&16){
++            uint8_t sparse;
++            if(!r.read(sparse) || sparse>1 || r.data.size()>size-header_size)return {};
++            compact_buffer packed{};
++            std::copy_n(sparse?"M1LZ":"M1LB",4,packed.begin());
++            packed[23]=sparse && size==max_message_size;
++            std::copy(r.data.begin(),r.data.end(),packed.begin()+header_size);
++            const auto result=unpack_message(bytes_view(packed).first(header_size+r.data.size()),raw);
++            if(result.size()!=size)return {};
++            if(!sparse) std::copy(result.begin(),result.end(),raw.begin());
++        } else {
++            const stored *base = nullptr;
++            for (unsigned age = 1; age <= 4; ++age) {
++                const auto &candidate = past[(seq - age) % past.size()];
++                if (candidate.size == size && candidate.sequence == seq - age) {
++                    base = &candidate;
++                    break;
++                }
++            }
++            if(!base)return {};
++            raw=base->data;
++            if(!apply(r,std::span(raw).first(size)) || !r.data.empty())return {};
++        }
++        // Do not evict more recent history on a stale or duplicated packet.
++        auto &slot=past[seq%past.size()];
++        if(!slot.size || uint32_t(seq-slot.sequence)<0x80000000u)slot={raw,size,seq};
++        transform(raw,true);
++        std::fill_n(raw.begin(),header_size,0);
++        std::copy_n("M1LB",4,raw.begin());raw[4]=3;raw[5]=uint8_t(seat);raw[6]=status;raw[7]=pause;
++        put32(raw.data()+8,generation);put32(raw.data()+12,seq);put32(raw.data()+16,epoch);raw[20]=mask;put32(raw.data()+24,frame);
++        inputs=incoming;return bytes_view(raw).first(size);
++    }
++};
++}
+--- a/reference/model1-recomps/third_party/arcade-lan/include/arcade_lan.h
++++ b/reference/model1-recomps/third_party/arcade-lan/include/arcade_lan.h
+@@ -105,6 +105,7 @@
+ 	char name[LAN_NAME_LENGTH + 1];    /* its host's */
+ 	int devices, players;
+ 	bool playing;                      /* its game going on: it takes no one */
++	bool desktop_host;     /* optional capability on a discovered room */
+ 	lan_address host;
+ } lan_room;
+ 
+@@ -194,6 +195,11 @@
+ 
+ /* LAN_LINK: the newest block of the game's device 'index' (lan_game_members' order) into 'block' (LAN_BLOCK_MOST
+    bytes): its size, 0 while none has come */
++/* Enable a bounded arrival history for game formats that depend on recent snapshots. */
++void lan_combine_blocks(lan_device *device,bool enabled);
++bool lan_keep_blocks(lan_device *device, bool enabled);
++/* The view expires at the next poll. Each successful call advances this seat's cursor. */
++size_t lan_next_block(const lan_device *device, int index, uint32_t *cursor, const uint8_t **bytes);
+ size_t lan_block(const lan_device *device, int index, void *block);
+ 
+ #ifdef __cplusplus
+--- a/reference/model1-recomps/third_party/arcade-lan/src/lan.c
++++ b/reference/model1-recomps/third_party/arcade-lan/src/lan.c
+@@ -1,3 +1,7 @@
++#include "racing_bundle.h"
++#ifdef __APPLE__
++#include <TargetConditionals.h>
++#endif
+ /**
+  *    Name:        lan.c
+  *    Description: the rooms (a host's beacons, JOIN, the room's list) and the game, in lockstep through the host or
+@@ -76,7 +80,7 @@
+ /* (PACKET_SEEK: a device looking for rooms asks their hosts for their beacons; of no room, a device that does not
+    know it takes it for none of its own) */
+ enum { PACKET_BEACON = 1, PACKET_JOIN, PACKET_LIST, PACKET_LEAVE, PACKET_REFUSED, PACKET_START, PACKET_INPUT,
+-	PACKET_FRAMES, PACKET_BLOCK, PACKET_SEEK };
++	PACKET_FRAMES, PACKET_BLOCK, PACKET_SEEK, PACKET_BLOCKS, PACKET_RACING_BLOCKS = 13 };
+ enum { REFUSED_FULL = 1, REFUSED_PLAYING };
+ 
+ #define MEMBER_GONE         0x01u      /* a LIST's member flags */
+@@ -130,8 +134,21 @@
+ 	uint8_t block[LAN_BLOCK_MOST];
+ } link_member;
+ 
++enum { BLOCK_HISTORY = 16 };
++typedef struct { uint8_t bytes[LAN_BLOCK_MOST]; size_t length; } saved_block;
++typedef struct { uint32_t count; saved_block slots[BLOCK_HISTORY]; } block_history;
++typedef struct
++{
++	uint8_t bytes[PACKET_MOST];
++	size_t size;
++} writer;
++
+ struct lan_device
+ {
++    block_history *history;
++    bool combine;
++    writer forwarded[LAN_DEVICES];
++    uint16_t forwarded_seats[LAN_DEVICES];
+ 	lan_config config;
+ 	lan_socket socket, beacon_socket;
+ 	lan_socket seek_socket;    /* a room's host's: where it hears the devices looking for rooms */
+@@ -189,11 +206,7 @@
+ 
+ /* ---- bytes ---- */
+ 
+-typedef struct
+-{
+-	uint8_t bytes[PACKET_MOST];
+-	size_t size;
+-} writer;
++
+ 
+ typedef struct
+ {
+@@ -324,6 +337,39 @@
+ static void send_datagram(lan_device *device, lan_address to, const writer *out)
+ {
+ 	send_from(device, device->socket, to, out);
++}
++
++// All records in a bundle were already waiting in this poll. Flush before
++// accepting a second update from the same seat, so one lost datagram costs
++// each cabinet at most one snapshot.
++static void flush_forwarded(lan_device *device,int to)
++{
++    writer *out=&device->forwarded[to];
++    if (!out->size) return;
++    writer packed;
++    packed.size = pack_racing_bundle(out->bytes, out->size, packed.bytes, sizeof(packed.bytes));
++    if (packed.size) packed.bytes[6] = PACKET_RACING_BLOCKS;
++    send_datagram(device, device->game[to].address, packed.size ? &packed : out);
++    out->size=0;
++    device->forwarded_seats[to]=0;
++}
++
++static void forward_block(lan_device *device,int to,int seat,const writer *packet)
++{
++    if (!device->combine) {
++        send_datagram(device,device->game[to].address,packet);
++        return;
++    }
++    writer *out=&device->forwarded[to];
++    const size_t header=15;
++    const size_t record=packet->size-header;
++    if (device->forwarded_seats[to]&(1u<<seat) || out->size+1+record>1200)
++        flush_forwarded(device,to);
++    if (!out->size) put_header(device,out,PACKET_BLOCKS);
++    put8(out,(uint32_t)seat);
++    memcpy(out->bytes+out->size,packet->bytes+header,record);
++    out->size+=record;
++    device->forwarded_seats[to]|=(uint16_t)(1u<<seat);
+ }
+ 
+ /* ---- the room ---- */
+@@ -576,6 +622,12 @@
+ 	put8(out, (uint32_t)device->member_count);
+ 	put8(out, (uint32_t)room_players(device));
+ 	put8(out, device->role == LAN_PLAYING && (!linked(device) || device->config.via_host) ? 1u : 0u);    /* (a linked room takes devices) */
++#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__)) || (defined(__APPLE__) && TARGET_OS_OSX)
++    if (memcmp(device->config.game, "M1VR", 4)==0) {
++        put8(out, 'P'); put8(out, 'C'); put8(out, 1);
++    }
++#endif
++
+ }
+ 
+ static void send_beacon(lan_device *device)
+@@ -888,6 +940,9 @@
+ 	heard.players = (int)get8(in);
+ 	heard.playing = get8(in) != 0u;
+ 	heard.host = from;
++	if (!in->short_of && in->size-in->at==3) {
++		heard.desktop_host=memcmp(in->bytes+in->at,"PC\1",3)==0;
++	}
+ 	if (in->short_of || !room)
+ 		return;
+ 	for (index = 0; index < device->room_count && device->rooms[index].room != room; index++)
+@@ -922,8 +977,15 @@
+ 			return;
+ 		device->members[index].address = from;
+ 		device->members[index].heard = device->clock;
++		/* Active relay peers continue sending JOIN as a heartbeat. Once a peer
++		   answered START it already has its roster. The periodic list remains
++		   available to recover loss, and changed status still goes out promptly. */
++		const link_member *peer = device->combine && device->role == LAN_PLAYING
++			? link_member_of(device, sender) : NULL;
++		if (!peer || peer->gone || peer->answered != device->serial ||
++			device->members[index].status != status)
++			device->list_changed = true;
+ 		device->members[index].status = status;
+-		device->list_changed = true;    /* (its JOIN again: the list it has not had) */
+ 		return;
+ 	}
+ 	if (device->role == LAN_PLAYING && (!linked(device) || device->config.via_host))
+@@ -1216,6 +1278,12 @@
+ 	{
+ 		memcpy(who->block, in->bytes + in->at, size);
+ 		who->block_size = size;
++        if (device->history) {
++            block_history *ring=&device->history[who-device->game];
++            saved_block *slot=&ring->slots[ring->count++ % BLOCK_HISTORY];
++            memcpy(slot->bytes,who->block,size);
++            slot->length=size;
++        }
+ 	}
+ 	return true;
+ }
+@@ -1283,7 +1351,7 @@
+ 			out.size = size;
+ 			for (int peer = 1; peer < device->game_count; peer++)
+ 				if (device->game[peer].id != sender && !device->game[peer].gone)
+-					send_datagram(device, device->game[peer].address, &out);
++					forward_block(device,peer,(int)(link_member_of(device,sender)-device->game),&out);
+ 		}
+ 		return;
+ 	}
+@@ -1298,6 +1366,42 @@
+ 	if (linked(device) && room == device->room && device->member_count > 0
+ 		&& (device->role == LAN_IN_ROOM || device->role == LAN_PLAYING))
+ 	{
++        if (kind == PACKET_RACING_BLOCKS && device->config.via_host && device->role == LAN_PLAYING &&
++            sender == device->members[0].id && device->history) {
++            uint8_t unpacked[PACKET_MOST];
++            size_t count = unpack_racing_bundle(bytes, size, unpacked, sizeof(unpacked));
++            if (count) {
++                unpacked[6] = PACKET_BLOCKS;
++                take_datagram(device, unpacked, count, from, at_port);
++            }
++            return;
++        }
++        if (kind==PACKET_BLOCKS && device->config.via_host && device->role==LAN_PLAYING &&
++            sender==device->members[0].id && device->history) {
++            // Verify the entire envelope before exposing any enclosed records.
++            reader check=in;
++            uint16_t seats=0;
++            while (check.at<check.size) {
++                unsigned seat=get8(&check), serial=get8(&check);
++                (void)get8(&check);
++                unsigned length=get16(&check);
++                if (check.short_of || !seat || seat>=(unsigned)device->game_count ||
++                    device->game[seat].id==device->id || (seats&(1u<<seat)) ||
++                    serial!=device->serial || length>LAN_BLOCK_MOST || length>check.size-check.at) return;
++                seats|=(uint16_t)(1u<<seat);
++                check.at+=length;
++            }
++            while (in.at<in.size) {
++                unsigned seat=get8(&in);
++                size_t first=in.at;
++                in.at+=2;
++                unsigned length=get16(&in);
++                reader block={in.bytes+first,4+length,0,false};
++                heard_block(device,&block,device->game[seat].id,from);
++                in.at+=length;
++            }
++            return;
++        }
+ 		link_member *who = link_member_of(device, sender);
+ 		const bool from_it = who && who->direct && who->address.ip == from.ip && who->address.port == from.port;
+ 
+@@ -1415,6 +1519,7 @@
+ 	lan_leave(device);
+ 	lan_udp_close(device->beacon_socket);
+ 	lan_udp_close(device->socket);
++	free(device->history);
+ 	free(device);
+ }
+ 
+@@ -1435,6 +1540,11 @@
+ 		return;
+ 	while ((size = lan_udp_receive(device->socket, bytes, sizeof(bytes), &from)) > 0)
+ 		take_datagram(device, bytes, size, from, AT_OWN);
++	if (device->combine)
++	{
++		for (int seat = 1; seat < device->game_count; ++seat)
++			flush_forwarded(device, seat);
++	}
+ 	while ((size = lan_udp_receive(device->beacon_socket, bytes, sizeof(bytes), &from)) > 0)
+ 		take_datagram(device, bytes, size, from, AT_BEACONS);
+ 	while ((size = lan_udp_receive(device->seek_socket, bytes, sizeof(bytes), &from)) > 0)
+@@ -1910,6 +2020,32 @@
+ 	}
+ }
+ 
++void lan_combine_blocks(lan_device *device,bool enabled)
++{
++    if (device) device->combine=enabled && device->config.via_host && lan_hosting(device);
++}
++
++bool lan_keep_blocks(lan_device *device, bool enabled)
++{
++    if (!device) return false;
++    device->combine=false;
++    free(device->history);
++    device->history=enabled ? calloc(LAN_DEVICES,sizeof(block_history)) : NULL;
++    return device->history!=NULL;
++}
++
++size_t lan_next_block(const lan_device *device,int index,uint32_t *cursor,const uint8_t **bytes)
++{
++    if (!device || !device->history || index<0 || index>=device->game_count || !cursor || !bytes) return 0;
++    const block_history *ring=&device->history[index];
++    uint32_t available=ring->count-*cursor;
++    if (!available) return 0;
++    if (available>BLOCK_HISTORY) *cursor=ring->count-BLOCK_HISTORY;
++    const saved_block *item=&ring->slots[(*cursor)++ % BLOCK_HISTORY];
++    *bytes=item->bytes;
++    return item->length;
++}
++
+ size_t lan_block(const lan_device *device, int index, void *block)
+ {
+ 	if (!device || !linked(device) || device->role != LAN_PLAYING || index < 0 || index >= device->game_count)
+--- /dev/null
++++ b/reference/model1-recomps/third_party/arcade-lan/src/racing_bundle.h
+@@ -0,0 +1,91 @@
++/* Optional wire representation for a group of M1LT board messages. Each
++   datagram carries its full generation and a common frame reference. No
++   state from an earlier or later datagram is needed to expand it. */
++#ifndef ARCADE_LAN_RACING_BUNDLE_H
++#define ARCADE_LAN_RACING_BUNDLE_H
++#include <stdint.h>
++#include <stddef.h>
++#include <string.h>
++enum { bundle_header = 15, racing_header = 25, m1lu_header = 13 };
++static unsigned bundle_u16(const uint8_t *p) { return p[0] | ((unsigned)p[1] << 8); }
++static uint32_t bundle_u32(const uint8_t *p) {
++    return bundle_u16(p) | ((uint32_t)bundle_u16(p + 2) << 16);
++}
++static void bundle_put32(uint8_t *p, uint32_t n) {
++    for (unsigned i = 0; i < 4; ++i) p[i] = (uint8_t)(n >> (8*i));
++}
++
++static size_t pack_racing_bundle(const uint8_t *input, size_t size, uint8_t *out, size_t capacity) {
++    if (size < bundle_header + 5 + 16 || capacity < racing_header) return 0;
++    memcpy(out, input, bundle_header);
++    size_t write = racing_header;
++    uint32_t first_frame = 0;
++    for (size_t read = bundle_header; read < size;) {
++        if (size - read < 5) return 0;
++        const uint8_t *record = input + read;
++        const unsigned length = bundle_u16(record + 3);
++        if (length < 16 || length > size - read - 5) return 0;
++        const uint8_t *board = record + 5;
++        if (memcmp(board, "M1LT", 4) || (board[4] & 7u) != record[0]) return 0;
++        const uint32_t frame = bundle_u32(board + 9);
++        if (read == bundle_header) {
++            memcpy(out + 15, record + 1, 2); /* room serial and status */
++            memcpy(out + 17, board + 5, 8);  /* generation and first frame */
++            first_frame = frame;
++        } else if (memcmp(out + 15, record + 1, 2) || memcmp(out + 17, board + 5, 4)) {
++            return 0;
++        }
++        const uint32_t distance = frame - first_frame;
++        if (distance > 127 && distance < UINT32_MAX - 127) return 0;
++        const unsigned suffix = length - m1lu_header;
++        if (capacity - write < 3u + suffix + (suffix >= 255 ? 2u : 0u)) return 0;
++        out[write++] = board[4];
++        out[write++] = (uint8_t)distance;
++        if (suffix >= 255) {
++            out[write++] = 255;
++            out[write++] = (uint8_t)suffix;
++            out[write++] = (uint8_t)(suffix >> 8);
++        } else {
++            out[write++] = (uint8_t)suffix;
++        }
++        memcpy(out + write, board + m1lu_header, suffix);
++        write += suffix;
++        read += 5 + length;
++    }
++    return write < size ? write : 0;
++}
++
++static size_t unpack_racing_bundle(const uint8_t *input, size_t size, uint8_t *out, size_t capacity) {
++    if (size <= racing_header || capacity < bundle_header) return 0;
++    memcpy(out, input, bundle_header);
++    const uint32_t first_frame = bundle_u32(input + 21);
++    size_t write = bundle_header;
++    for (size_t read = racing_header; read < size;) {
++        if (size - read < 3) return 0;
++        const uint8_t flags = input[read++];
++        const unsigned distance = input[read++];
++        unsigned suffix = input[read++];
++        if (suffix == 255) {
++            if (size - read < 2) return 0;
++            suffix = bundle_u16(input + read);
++            if (suffix < 255) return 0;
++            read += 2;
++        }
++        const unsigned length = m1lu_header + suffix;
++        if (suffix < 3 || suffix > size - read || capacity - write < 5u + length) return 0;
++        out[write] = flags & 7;
++        memcpy(out + write + 1, input + 15, 2);
++        out[write + 3] = (uint8_t)length;
++        out[write + 4] = (uint8_t)(length >> 8);
++        uint8_t *board = out + write + 5;
++        memcpy(board, "M1LT", 4);
++        board[4] = flags;
++        memcpy(board + 5, input + 17, 4);
++        bundle_put32(board + 9, first_frame + (distance < 128 ? distance : distance - 256u));
++        memcpy(board + m1lu_header, input + read, suffix);
++        read += suffix;
++        write += 5 + length;
++    }
++    return write;
++}
++#endif

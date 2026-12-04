@@ -1,0 +1,34 @@
+entry fc774d
+entry fe27c1
+entry fe2a9e
+entry fe2ed1
+entry fe3402
+entry fe3646
+entry fe3711
+entry fe387f
+entry fe3cb9
+entry fe3cbf
+entry fe3cc2
+entry fe3cc5
+entry fe3cc8
+entry fe49b0
+entry fe5065
+entry fe53b7
+entry fee900
+entry fee92f
+entry ff250a
+entry ff49ac
+# Indexed three-byte branches in the linked cabinet entry screens. The first
+# slot follows the jump immediately, so record it as a resumable entry.
+entry fe2aad
+edge fe2aa9 fe2ab0
+edge fe2aa9 fe2ab3
+edge fe2aa9 fe2ab6
+entry fe388e
+edge fe388a fe3891
+edge fe388a fe3894
+edge fe388a fe3897
+# Eight-cabinet race callbacks reached after the linked entry screen.
+entry fc206e
+entry fc209c
+entry fc20ef

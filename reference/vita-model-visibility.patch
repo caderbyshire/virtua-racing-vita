@@ -1,0 +1,49 @@
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -29,6 +29,7 @@
+ #include <SDL3/SDL_stdinc.h>
+ #include "vr-mesh.inc"
+ #include "vr-models.inc"
++#include "vita_box_clip.h"
+ 
+ static const VitaRomModel *vita_rom_model(uint32_t address, uint32_t limit)
+ {
+@@ -1870,9 +1871,15 @@
+ #endif
+ 	// A complete ROM model has a packed, build-time vertex index. Reserve its
+ 	// shared points together so clipping can continue allocating intersections.
++	unsigned mesh_clip_mask = 15;
+ 	point_t *model_points = nullptr;
+ 	const uint16_t *face_points = nullptr;
+ 	if (indexed && rom_model) {
++		const auto &v = *m_view;
++		if (rom_model->bounded && rom_model->face_count >= 12 && !v.vxx && !v.vyy && !v.vzz &&
++			!v.ayys && v.ayyc == 1 && std::all_of(v.translation,v.translation+12,
++				[](float x) { return std::fabs(x) <= 1048576.0f; }))
++			mesh_clip_mask = vita_mesh_clip_mask(rom_model->limits,v.translation,v.a_bottom,v.a_top,v.a_left,v.a_right);
+ 		const unsigned count = rom_model->vertex_count;
+ 		require_geometry_space(count - 2, 0);
+ 		model_points = old_p0;
+@@ -2079,13 +2086,20 @@
+ 		// Preserve the sort-depth update above even when no pixels can survive clipping.
+ 		if (clipped_object) goto next;
+ #ifdef VR_NATIVE_MESH
+-		if (indexed) {
++		if (indexed && !mesh_clip_mask) clip_level = 4;
++		else if (indexed) {
+ 			const auto clip_code = [&](point_t *p) -> unsigned {
+ 				if (p->mesh_clip == 0xff) {
++					view_t *view = m_view.get();
++					switch (mesh_clip_mask) {
++					case 1: return p->mesh_clip = unsigned(fclip_isc_bottom(view,p));
++					case 2: return p->mesh_clip = unsigned(fclip_isc_top(view,p)) << 1;
++					case 4: return p->mesh_clip = unsigned(fclip_isc_left(view,p)) << 2;
++					case 8: return p->mesh_clip = unsigned(fclip_isc_right(view,p)) << 3;
++					}
+ #if defined(__vita__) && defined(__ARM_NEON)
+ 					if (mesh_planes.classify(p->x,p->y,p->z,p->mesh_clip)) return p->mesh_clip;
+ #endif
+-					view_t *view = m_view.get();
+ 					p->mesh_clip = unsigned(fclip_isc_bottom(view, p)) | (unsigned(fclip_isc_top(view, p)) << 1) |
+ 						(unsigned(fclip_isc_left(view, p)) << 2) | (unsigned(fclip_isc_right(view, p)) << 3);
+ 				}

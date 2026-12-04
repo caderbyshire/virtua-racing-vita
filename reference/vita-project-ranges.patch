@@ -1,0 +1,127 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -40,6 +40,10 @@
+ 
+ #define TGP_FUNCTION(name) void name()
+ enum { MAT_STACK_SIZE = 32 };
++
++#if defined(__vita__) || defined(VR_VITA_PROJECTION_QUEUE)
++#include "vita_projection_queue.h"
++#endif
+ 
+ class model1 : public v60_bus
+ {
+@@ -147,7 +151,7 @@
+ 		uint64_t gpu_draw_ns = 0, gpu_record_ns = 0, cpu_replay_ns = 0;
+ 		struct grid_geometry {
+ 			uint64_t crew_ns=0, models_ns=0, vertices_ns=0;
+-			unsigned crew=0, models=0, vertices=0, packed=0;
++			unsigned crew=0, models=0, vertices=0, packed=0, deferred=0;
+ 		} grid;
+ 	} vita_draw;
+ 	uint64_t raster_us() const { return uint64_t(m_raster_ms * 1000); }
+@@ -751,6 +755,9 @@
+ 	int list_objects();
+ 	int m_frame_quads = 0, m_last_quads = 0;
+ 	bool m_above_hud_seen = false;   // this frame's list has objects drawn over the HUD (VF has none)
++#if defined(__vita__) || defined(VR_VITA_PROJECTION_QUEUE)
++	VitaProjectionQueue<point_t> m_projections;
++#endif
+ 	side_job m_layers_job;           // in parts, the 2D layers made while the 3D is walked (screen_update)
+ #if defined(__vita__) || defined(VR_VITA_BACKGROUND)
+ 	VitaBackdrop m_backdrop;
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -31,6 +31,7 @@
+ #include <SDL3/SDL_stdinc.h>
+ #include "vr-mesh.inc"
+ #include "vr-models.inc"
++#include <cfenv>
+ #if defined(__vita__) && defined(__ARM_NEON)
+ extern "C" const float vr_packed_model_positions[];
+ #endif
+@@ -1997,6 +1998,22 @@
+ 		return p;
+ 	};
+ #endif
++#if defined(VR_NATIVE_MESH) && (defined(__vita__) || defined(VR_VITA_PROJECTION_QUEUE))
++	const bool race_projection=m_ram_b[0x1138]==0x12 || m_ram_b[0x1138]==0x14;
++	const bool queued_projection=race_projection && program && mesh_clip_mask==0 && !bounds && !open && !colours &&
++		!effect.polygon && !effect.material && !effect.colour && m_original_cabinet &&
++		!m_view->hd_raster && !m_ext && rom_model->vertex_count>=8 && std::fegetround()==FE_TONEAREST;
++	if (queued_projection) {
++		const auto &v=*m_view;
++#ifdef __vita__
++		if (grid) grid->deferred+=rom_model->vertex_count;
++#endif
++		m_projections.add(model_points,rom_model->vertex_count,
++			{v.xc,v.yc,v.zoomx,v.zoomy,v.viewx,v.viewy,v.ext,v.scale});
++	}
++#else
++	constexpr bool queued_projection=false;
++#endif
+ 	const auto project = [&](point_t *p) {
+ #ifdef VR_NATIVE_MESH
+ 		if (indexed) {
+@@ -2387,16 +2404,18 @@
+ 
+ 		// Early rejection only uses view-space coordinates. A skipped face can still
+ 		// supply either vertex to the next face, so carry projection state with each link.
+-		if (!old_p0_projected) project(old_p0);
+-		if (!old_p1_projected) project(old_p1);
+-		old_p0_projected = old_p1_projected = true;
+-		project(p0);
+-		if (p1 != p0) {
+-			if (type == 2) {
+-				p1->xx = p0->xx; p1->yy = p0->yy;
+-				p1->fx = p0->fx; p1->fy = p0->fy;
+-				p1->s = p0->s;
+-			} else project(p1);
++		if (!queued_projection) {
++			if (!old_p0_projected) project(old_p0);
++			if (!old_p1_projected) project(old_p1);
++			old_p0_projected = old_p1_projected = true;
++			project(p0);
++			if (p1 != p0) {
++				if (type == 2) {
++					p1->xx = p0->xx; p1->yy = p0->yy;
++					p1->fx = p0->fx; p1->fy = p0->fy;
++					p1->s = p0->s;
++				} else project(p1);
++			}
+ 		}
+ 		projected = true;
+ 		{
+@@ -2793,6 +2812,9 @@
+ 	{
+ 		M1_LOG(LOG_TGP, "VIDEO: sort&draw\n");
+ 		sort_quads();
++#if defined(__vita__) || defined(VR_VITA_PROJECTION_QUEUE)
++		m_projections.finish();
++#endif
+ 		draw_quads(bitmap, cliprect);
+ 	}
+ 
+@@ -2820,6 +2842,9 @@
+ // picture ends (gpu3d_end), its replay reading the quads and points where they are.
+ void model1::next_batch()
+ {
++#if defined(__vita__) || defined(VR_VITA_PROJECTION_QUEUE)
++	m_projections.finish();  // An off-screen batch may have produced no quads.
++#endif
+ 	if (m_rec) {
+ 		m_quadbase = m_quadpt;
+ 		m_pointbase = m_pointpt;
+@@ -3018,6 +3043,12 @@
+ 
+ void model1::tgp_render(bitmap_rgb32 &bitmap, const rectangle &cliprect, render_pass pass)
+ {
++#if defined(__vita__) || defined(VR_VITA_PROJECTION_QUEUE)
++	struct finish_projections {
++		VitaProjectionQueue<point_t> &queue;
++		~finish_projections() { queue.finish(); }
++	} drain_projections{m_projections};
++#endif
+ 	android_frame_trace trace(m_probing ? nullptr : "M1 3D display list");
+ 	m_render_done = 1;
+ 	if (m_replaying || (m_listctl[1] & 0x1f) == 0x1f)

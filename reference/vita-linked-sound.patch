@@ -1,0 +1,82 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -463,6 +463,8 @@
+ 	}
+ #ifdef __vita__
+ 	const VitaSoundBatch::Measurements &sound_work() const { return m_vita_sound.stats; }
++	void begin_vita_frame_sound(bool linked);
++	void seal_linked_sound_frame() { m_vita_sound.finish_frame(true); }
+ 	bool overlap_vita_sound = false, defer_vita_sound_tail = false;
+ 	bool vita_sound_may_continue() const { return m_vita_sound.may_continue(); }
+ 	void seal_vita_sound() { m_vita_sound.seal(); }
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -7,6 +7,9 @@
+ #include <optional>
+ #include <unordered_map>
+ #include "model1.h"
++#ifdef VR_LINK_SOUND_ORACLE
++#include "vita_link_sound.h"
++#endif
+ #ifdef VR_BOARD_TICK_PROFILE
+ #include "vita_tick_profile.h"
+ #endif
+@@ -319,6 +322,21 @@
+ }
+ #endif
+ 
++#ifdef __vita__
++void model1::begin_vita_frame_sound(bool linked)
++{
++	const unsigned phase = m_ram_b[0x1138];
++	const bool batch_sound = (phase == 0x03 || phase == 0x07 || phase == 0x10 || phase == 0x12 || phase == 0x14 || phase == 0x1c) &&
++		m_audio && !m_scanline && !on_line && !on_instruction && (!m_comm || linked);
++	if (!(batch_sound && overlap_vita_sound && !m_simulation_sample && m_vita_sound.continue_frame())) {
++		m_vita_sound.end();
++		m_vita_sound.stats = {};
++		if (batch_sound) m_vita_sound.begin(*m_audio, m_audio_out, m_uart_rx, m_uart_rx_left,
++			CYCLES_PER_LINE, UART_BYTE_CYCLES, CYCLES_PER_LINE * 1e6 / CPU_CLOCK, m_simulation_sample != nullptr);
++	}
++}
++#endif
++
+ void model1::run_frame()
+ {
+ #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
+@@ -329,15 +347,7 @@
+ 	m_simulation_sample = trace_simulation ? &sample : nullptr;
+ #endif
+ #ifdef __vita__
+-	const unsigned phase = m_ram_b[0x1138];
+-	const bool batch_sound = (phase == 0x03 || phase == 0x07 || phase == 0x10 || phase == 0x12 || phase == 0x14 || phase == 0x1c) &&
+-		m_audio && !m_scanline && !on_line && !on_instruction && !m_comm;
+-	if (!(batch_sound && overlap_vita_sound && !m_simulation_sample && m_vita_sound.continue_frame())) {
+-		m_vita_sound.end();
+-		m_vita_sound.stats = {};
+-		if (batch_sound) m_vita_sound.begin(*m_audio, m_audio_out, m_uart_rx, m_uart_rx_left,
+-			CYCLES_PER_LINE, UART_BYTE_CYCLES, CYCLES_PER_LINE * 1e6 / CPU_CLOCK, m_simulation_sample != nullptr);
+-	}
++	begin_vita_frame_sound(false);
+ 	struct finish_sound {
+ 		VitaSoundBatch &batch;
+ 		bool overlap, allow_catchup;
+@@ -431,6 +441,9 @@
+ 	timer_tick(CYCLES_PER_LINE);
+ 	io_board_tick(CYCLES_PER_LINE);
+ 	[[maybe_unused]] const int command = uart_tick(CYCLES_PER_LINE);
++#ifdef VR_LINK_SOUND_ORACLE
++	vr_sound_tape_line(command);
++#endif
+ #if (defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)) || defined(__vita__)
+ 	const int64_t end_io = sample ? sample->now() : 0;
+ 	if (sample) sample->io += end_io - begin_io;
+@@ -564,6 +577,9 @@
+ {
+ #ifdef __vita__
+ 	m_vita_sound.sync();
++#endif
++#ifdef VR_LINK_SOUND_ORACLE
++	vr_sound_tape_read(m_uart_rx);
+ #endif
+ 	uint8_t v = m_uart_rx >= 0 ? uint8_t(m_uart_rx) : 0;
+ 	m_uart_rx = -1;

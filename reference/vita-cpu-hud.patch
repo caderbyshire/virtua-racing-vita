@@ -1,0 +1,123 @@
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -2016,6 +2016,9 @@
+ 				m_parts->ops.push_back(s);
+ 			}
+ 		} else {
++#if defined(__vita__) || defined(VR_VITA_TILES)
++			if (draw_cabinet_overlay(bitmap, false)) return;
++#endif
+ 			draw_tiles(bitmap, cliprect, 2, 0);
+ 			draw_tiles(bitmap, cliprect, 0, 0);
+ 		}
+@@ -2157,7 +2160,13 @@
+ 
+ 	if (m_parts) {
+ 		if (m_above_hud_seen && title().name != "swa") m_parts_whole = true;
+-	} else {
++	}
++#if defined(__vita__) || defined(VR_VITA_TILES)
++	else if (!draw_cabinet_overlay(bitmap, true))
++#else
++	else
++#endif
++	{
+ 		draw_tiles(bitmap, cliprect, 7, 0);
+ 		draw_tiles(bitmap, cliprect, 5, 0);
+ 		draw_tiles(bitmap, cliprect, 3, 0);
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -23,6 +23,9 @@
+ #include "mame_lite.h"
+ #include <map>
+ #include "s24tile.h"
++#if defined(__vita__) || defined(VR_VITA_TILES)
++#include "vita_hud_rows.h"
++#endif
+ #include "../gpu/gpu3d.h"
+ #include "m1audio.h"
+ #ifdef __vita__
+@@ -795,6 +798,13 @@
+ 	};
+ #if defined(__vita__) || defined(VR_VITA_TILES)
+ 	cabinet_tile_cache m_mid_tiles, m_top_tiles;
++	struct cabinet_overlay {
++		VitaHudRows rows;
++		uint64_t gen = ~uint64_t{0};
++	};
++	cabinet_overlay m_mid_ink, m_top_ink;
++	bool m_reference_tiles = false;
++	bool draw_cabinet_overlay(bitmap_rgb32 &dest, bool above);
+ #endif
+ 	gpu_image composite_image(const bitmap_rgb32 &out, uint64_t gen) const;
+ 	void parts_composite(bitmap_rgb32 &out, uint64_t &key, uint64_t &gen, std::initializer_list<int> layers);
+@@ -1210,7 +1220,13 @@
+ 	void redraw_vita_reference(double moment, const view_t &start) {
+ 		const view_t end = *m_view;
+ 		*m_view = start;
++#if defined(__vita__) || defined(VR_VITA_TILES)
++		m_reference_tiles = true;
++#endif
+ 		render_smooth(moment);
++#if defined(__vita__) || defined(VR_VITA_TILES)
++		m_reference_tiles = false;
++#endif
+ 		*m_view = end;
+ 	}
+ private:
+--- a/src/machine/model1_gpu.cpp
++++ b/src/machine/model1_gpu.cpp
+@@ -143,6 +143,13 @@
+ void model1::parts_end(bitmap_rgb32 &bitmap)
+ {
+ 	const int w = bitmap.width(), h = bitmap.height();
++	#ifdef VR_VITA_GXM_PRESENT
++	if (m_parts->d3_target >= 0 && !m_parts_whole && !m_edge_aa && !m_above_hud_seen && !m_ext) {
++		std::fill(m_span.begin(), m_span.end(), std::pair<int16_t,int16_t>{0,0});
++		m_bitmap_whole = false;
++		return;
++	}
++#endif
+ 	const int d0 = std::max(0, m_d3_y0), d1 = std::min(h - 1, m_d3_y1);
+ 	constexpr int BAND = 32;
+ 	const int bands = (h + BAND - 1) / BAND;
+@@ -280,6 +287,39 @@
+ 	std::swap(out, made);
+ 	gen++;
+ }
++
++#if defined(__vita__) || defined(VR_VITA_TILES)
++// Reuse the same tile composition on CPU and GXM. Only changed bands need
++// their transparency indexed; mid and HUD remain on either side of the cars.
++bool model1::draw_cabinet_overlay(bitmap_rgb32 &dest, bool above)
++{
++	static const bool skip = getenv("M1_TILE_SKIP") != nullptr;
++	if (m_reference_tiles || skip || m_free_cam || m_scale != 1 || m_ext ||
++		m_tile_slide_interpolating || title().name != "vr" ||
++		(m_ram_b[0x1138] != 0x12 && m_ram_b[0x1138] != 0x14)) return false;
++	const std::initializer_list<int> upper{7, 5, 3, 1}, lower{2, 0};
++	const auto &layers = above ? upper : lower;
++	std::array<float, SCREEN_H> slide;
++	for (int layer : layers) if (smooth_tile_slide(layer, slide)) return false;
++	auto &src = above ? m_top : m_mid;
++	auto &gen = above ? m_top_gen : m_mid_gen;
++	auto &cache = above ? m_top_tiles : m_mid_tiles;
++	auto &ink = above ? m_top_ink : m_mid_ink;
++	parts_composite(src, above ? m_top_key : m_mid_key, gen, layers);
++	if (!cache.active) return true;
++	if (ink.gen != gen) {
++		uint64_t dirty = ink.gen == cache.previous_gen ? cache.changed : segas24_tile::cabinet_bands;
++		while (dirty) {
++			const unsigned first = std::countr_zero(dirty), count = std::countr_one(dirty >> first);
++			ink.rows.update(src.data(), first * 8, (first + count) * 8);
++			dirty &= ~(((uint64_t{1} << count) - 1) << first);
++		}
++		ink.gen = gen;
++	}
++	ink.rows.paint(src.data(), dest.data());
++	return true;
++}
++#endif
+ 
+ // A backdrop's middle 496 columns padded by PAD on each side, the edge texels repeated: moved by a
+ // whole number of pixels, or stretched, the GPU then picks exactly the texel the CPU's clamp did.

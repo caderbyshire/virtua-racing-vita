@@ -1,0 +1,43 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -453,7 +453,9 @@
+ 	}
+ #ifdef __vita__
+ 	const VitaSoundBatch::Measurements &sound_work() const { return m_vita_sound.stats; }
+-	bool overlap_vita_sound = false;
++	bool overlap_vita_sound = false, defer_vita_sound_tail = false;
++	bool vita_sound_may_continue() const { return m_vita_sound.may_continue(); }
++	void seal_vita_sound() { m_vita_sound.seal(); }
+ 	bool vita_sound_pending() const { return m_vita_sound.pending(); }
+ 	void finish_vita_sound() { m_vita_sound.end(); }
+ 	int drawn_vita_quads() const { return m_frame_quads; }
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -326,17 +326,20 @@
+ 	m_simulation_sample = trace_simulation ? &sample : nullptr;
+ #endif
+ #ifdef __vita__
+-	m_vita_sound.end();
+-	m_vita_sound.stats = {};
+ 	const unsigned phase = m_ram_b[0x1138];
+-	if ((phase == 0x10 || phase == 0x12 || phase == 0x14) && m_audio && !m_scanline && !on_line && !on_instruction && !m_comm)
+-		m_vita_sound.begin(*m_audio, m_audio_out, m_uart_rx, m_uart_rx_left,
++	const bool batch_sound = (phase == 0x10 || phase == 0x12 || phase == 0x14) &&
++		m_audio && !m_scanline && !on_line && !on_instruction && !m_comm;
++	if (!(batch_sound && overlap_vita_sound && !m_simulation_sample && m_vita_sound.continue_frame())) {
++		m_vita_sound.end();
++		m_vita_sound.stats = {};
++		if (batch_sound) m_vita_sound.begin(*m_audio, m_audio_out, m_uart_rx, m_uart_rx_left,
+ 			CYCLES_PER_LINE, UART_BYTE_CYCLES, CYCLES_PER_LINE * 1e6 / CPU_CLOCK, m_simulation_sample != nullptr);
++	}
+ 	struct finish_sound {
+ 		VitaSoundBatch &batch;
+-		bool overlap;
+-		~finish_sound() { batch.finish_frame(overlap); }
+-	} finish{m_vita_sound, overlap_vita_sound};
++		bool overlap, allow_catchup;
++		~finish_sound() { batch.finish_frame(overlap, allow_catchup); }
++	} finish{m_vita_sound, overlap_vita_sound, defer_vita_sound_tail && !m_simulation_sample};
+ #endif
+ 	do { run_scanline(); } while (m_scanline);
+ #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)

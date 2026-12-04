@@ -1,0 +1,106 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -136,6 +136,17 @@
+ 	bool load_simulation_state(const simulation_state &saved);
+ 	// One video frame: CPU time, the vblank IRQ, the display-list scan and the render.
+ 	void run_frame();
++#if (defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)) || defined(__vita__)
++	struct simulation_sample {
++		int64_t v60 = 0, tgp = 0, io = 0, audio = 0;
++		int tgp_calls = 0;
++		bool valid = true;
++		int64_t now();
++	};
++#endif
++#ifdef __vita__
++	void run_frame_profiled(simulation_sample &sample);
++#endif
+ #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
+ 	bool trace_simulation_phases = false;
+ #endif
+@@ -452,13 +463,7 @@
+ 	std::unique_ptr<m1comm> m_comm;
+ 	bool m_comm_external_clock = false;
+ 	int m_scanline = 0;
+-#if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
+-	struct simulation_sample {
+-		int64_t v60 = 0, tgp = 0, io = 0, audio = 0;
+-		int tgp_calls = 0;
+-		bool valid = true;
+-		int64_t now();
+-	};
++#if (defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)) || defined(__vita__)
+ 	simulation_sample *m_simulation_sample = nullptr;
+ #endif
+ 	std::array<uint8_t, 3> m_frame_inputs{};
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -285,7 +285,7 @@
+ 
+ // ---- frame loop ----
+ 
+-#if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
++#if (defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)) || defined(__vita__)
+ int64_t model1::simulation_sample::now()
+ {
+ 	timespec ts{};
+@@ -324,6 +324,15 @@
+ #endif
+ }
+ 
++#ifdef __vita__
++void model1::run_frame_profiled(simulation_sample &sample)
++{
++	m_simulation_sample = &sample;
++	run_frame();
++	m_simulation_sample = nullptr;
++}
++#endif
++
+ void model1::run_scanline()
+ {
+ 	if (!m_scanline) {
+@@ -347,7 +356,7 @@
+ 	m_cpu_owed += CYCLES_PER_LINE * 8.0 / m_profile->cpu_cycles_per_instruction;
+ 	const int cpu_cycles = int(m_cpu_owed);
+ 	m_cpu_owed -= cpu_cycles;
+-#if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
++#if (defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)) || defined(__vita__)
+ 	auto *sample = m_simulation_sample;
+ 	const int64_t begin_cpu = sample ? sample->now() : 0;
+ #endif
+@@ -357,20 +366,20 @@
+ 		m_maincpu.on_exec = on_instruction;
+ 		m_maincpu.run(cpu_cycles);
+ 	}
+-#if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
++#if (defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)) || defined(__vita__)
+ 	const int64_t begin_io = sample ? sample->now() : 0;
+ 	if (sample) sample->v60 += begin_io - begin_cpu;
+ #endif
+ 	timer_tick(CYCLES_PER_LINE);
+ 	io_board_tick(CYCLES_PER_LINE);
+ 	uart_tick(CYCLES_PER_LINE);
+-#if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
++#if (defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)) || defined(__vita__)
+ 	const int64_t end_io = sample ? sample->now() : 0;
+ 	if (sample) sample->io += end_io - begin_io;
+ #endif
+ 	if (m_audio)
+ 		m_audio->run(CYCLES_PER_LINE * 1e6 / CPU_CLOCK, m_audio_out);
+-#if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
++#if (defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)) || defined(__vita__)
+ 	if (sample && m_audio) sample->audio += sample->now() - end_io;
+ #endif
+ 	if (on_line) on_line(line);
+--- a/src/machine/model1_tgp_lle.cpp
++++ b/src/machine/model1_tgp_lle.cpp
+@@ -95,7 +95,7 @@
+ 	// Runs the TGP until it waits on an empty input FIFO.
+ 	void sync()
+ 	{
+-#if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
++#if (defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)) || defined(__vita__)
+ 		if (auto *sample = m.m_simulation_sample) {
+ 			const int64_t begin = sample->now();
+ 			run_until_input();

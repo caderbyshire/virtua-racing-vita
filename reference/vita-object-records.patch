@@ -1,0 +1,135 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -186,6 +186,7 @@
+ 	bool use_tgp_program(const std::vector<uint8_t> &rom);
+ 	void use_reference_tgp_rounding();
+ 	bool racing_geometry_counts(uint64_t &native, uint64_t &firmware) const;
++	unsigned append_racing_object(uint16_t &kind, uint32_t &limit);
+ 	bool copy_racing_matrix(uint32_t list_address);
+ 	uint64_t racing_matrix_copies() const;
+ 	bool project_racing_car(uint32_t car);
+@@ -743,6 +744,7 @@
+ 	std::function<void()> m_picture_tail;   // render_smooth's own after the picture, run before machine_free
+ 	uint64_t m_picture_frame = 0;    // the frame the picture is drawn in (m_frame moves on once machine_free runs)
+ 	bool let_machine_go();
++	void store_racing_list_words(uint32_t destination, const uint32_t *values, unsigned count);
+ 	float m_aspect = 4.0f / 3.0f;
+ 	void resize_frame();
+ 	bitmap_rgb32 m_tile_tmp;         // 2D layers at arcade resolution when rendering scaled
+--- a/src/machine/model1_tgp_lle.cpp
++++ b/src/machine/model1_tgp_lle.cpp
+@@ -473,21 +473,7 @@
+ 	t.diagnostics.output_read+=12;
+ 	t.diagnostics.output_peak=std::max(t.diagnostics.output_peak,size_t(12));
+ 
+-	const unsigned buffer=(destination>>16)&1, word=offset/2;
+-	auto &list=buffer ? m_display_list1 : m_display_list0;
+-	static_assert(std::endian::native==std::endian::little);
+-	std::memcpy(&list[word],reply.words.data(),48);
+-	m_list_written[buffer]=m_frame;
+-	auto &extra=m_list_extra[buffer];
+-	if (m_gameplay.matrix_objects && !extra.empty()) extra.erase(extra.lower_bound(word),extra.lower_bound(word+24));
+-	if ((m_smooth || m_gameplay.object || m_gameplay.rear_view_pivot) && m_video->records) {
+-		auto &owners=m_list_owner[buffer];
+-		auto &camera=m_list_camera_follow[buffer];
+-		if (owners.empty()) owners.assign(0x8000,0);
+-		if (camera.empty()) camera.assign(0x8000,0);
+-		std::fill_n(owners.begin()+word,24,0);
+-		std::fill_n(camera.begin()+word,24,0);
+-	}
++	store_racing_list_words(destination,reply.words.data(),12);
+ 	++t.matrix_copies;
+ 	return true;
+ #else
+--- a/src/machine/model1_interp.cpp
++++ b/src/machine/model1_interp.cpp
+@@ -156,6 +156,89 @@
+ 	if (owner > 1 && !m_list_rear_target[buffer] && m_gameplay.rear_view_pivot &&
+ 		m_gameplay.rear_view_pivot(owner))
+ 		m_list_rear_target[buffer] = word & 0x7fff;
++}
++
++void model1::store_racing_list_words(uint32_t destination, const uint32_t *values, unsigned count)
++{
++	const unsigned buffer=(destination>>16)&1, word=(destination&0xffff)/2;
++	auto &list=buffer ? m_display_list1 : m_display_list0;
++	static_assert(std::endian::native==std::endian::little);
++	std::memcpy(&list[word],values,count*4);
++	m_list_written[buffer]=m_frame;
++	auto &extra=m_list_extra[buffer];
++	if (m_gameplay.matrix_objects && !extra.empty()) extra.erase(extra.lower_bound(word),extra.lower_bound(word+count*2));
++	if ((m_smooth || m_gameplay.object || m_gameplay.rear_view_pivot) && m_video->records) {
++		auto &owners=m_list_owner[buffer];
++		auto &camera=m_list_camera_follow[buffer];
++		if (owners.empty()) owners.assign(0x8000,0);
++		if (camera.empty()) camera.assign(0x8000,0);
++		std::fill_n(owners.begin()+word,count*2,0);
++		std::fill_n(camera.begin()+word,count*2,0);
++	}
++}
++
++// FF853C appends one original mesh record to either display list. The
++// previous matrix marker already owns the object, so its data words have
++// neither a matrix owner nor an attached camera or scenery marker.
++unsigned model1::append_racing_object(uint16_t &kind, uint32_t &limit)
++{
++	static const bool watch=getenv("M1_WATCHW")!=nullptr;
++	if (watch || m_maincpu.pc()!=0xff853c || m_gameplay.draw_camera ||
++		(m_gameplay.read_value && m_gameplay.read_pc_first<=0xff8579 && m_gameplay.read_pc_last>=0xff853c))
++		return 0;
++	auto *reg=m_maincpu.reg_ptr();
++	const uint32_t src=reg[0], dest=reg[5], record=reg[25]+0x12;
++	const auto ram=[&](uint32_t a,unsigned bytes) -> uint8_t * {
++		if (a-0x400000u<=0x10000u-bytes) return m_ram_a.data()+(a-0x400000u);
++		if (a-0x500000u<=0x40000u-bytes) return m_ram_b.data()+(a-0x500000u);
++		return nullptr;
++	};
++	const uint8_t *data=ram(src,12);
++	if (!data) {
++		uint32_t offset;
++		if (src-0x100000u<=0x100000u-12) offset=m_bank_base+(src-0x100000u);
++		else if (src<=0x100000u-12 || src-0x200000u<=0x100000u-12 || src-0xf80000u<=0x80000u-12) offset=src;
++		else return 0;
++		if (size_t(offset)+12>m_regions.maincpu.size()) return 0;
++		data=m_regions.maincpu.data()+offset;
++	}
++	const auto read_watch=[&](uint32_t a,uint32_t last) {
++		return m_gameplay.read32_value && a<=std::max(m_gameplay.read32_watch,m_gameplay.read32_watch_end) &&
++			last>=m_gameplay.read32_watch;
++	};
++	if (read_watch(src,src+8)) return 0;
++	const auto word=[](const uint8_t *p) { uint32_t n; std::memcpy(&n,p,4); return n; };
++	const uint32_t polygon=word(data);
++	if (!polygon) { reg[0]+=4; reg[3]=0; return 2; }
++
++	const uint8_t *type=ram(record,2);
++	const uint32_t offset=dest&0xffff;
++	if (!type || dest-0x600000u>=0x20000u || !offset || (offset&3) || offset>0x10000u-20 ||
++		read_watch(0x501124,0x501124) || read_watch(0x5011a0,0x5011a0) ||
++		(m_gameplay.work_ram_written && ((m_gameplay.work_ram_watch & ~3u)==0x501124 ||
++		 (m_gameplay.work_ram_watch & ~3u)==0x5011a0))) return 0;
++	auto add_work=[&](unsigned offset,uint32_t value) {
++		auto *at=m_ram_b.data()+offset;
++		const uint32_t sum=word(at)+value;
++		std::memcpy(at,&sum,4);
++	};
++	reg[3]=polygon;
++	add_work(0x1124,1);
++	reg[4]=word(data+4);
++	add_work(0x11a0,word(data+8));
++	reg[0]+=12;
++	std::memcpy(&kind,type,2);
++
++	uint32_t words[5]={16u,kind,reg[4],polygon,0};
++	const unsigned first=kind==17 ? 0 : 1;
++	// The read hook sees the original PC, registers and earlier list words.
++	store_racing_list_words(dest,words+first,4-first);
++	reg[5]+=4*(4-first);
++	m_maincpu.set_reg(32,0xff8571);
++	limit=read32(0x5011b0);
++	store_racing_list_words(reg[5],&limit,1);
++	reg[5]+=4;
++	return kind==17 ? 13 : 12;
+ }
+ 
+ void model1::index_objects(logic_frame &lf)

@@ -1,0 +1,217 @@
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -1859,7 +1859,8 @@
+ 	old_p0->mesh_projected = old_p1->mesh_projected = false;
+ 	old_p0->mesh_clip = old_p1->mesh_clip = 0xff;
+ 	struct lighting { int value, from, to; };
+-	std::array<lighting, 32> shades;
++	std::array<lighting, 64> shades;
++	std::array<uint16_t, 64> shade_keys{};
+ 	uint32_t shade_valid = 0;
+ 	#if defined(__vita__) && defined(__ARM_NEON)
+ 	const bool nearest_mesh=indexed && std::fegetround()==FE_TONEAREST;
+@@ -1873,8 +1874,9 @@
+ 	// shared points together so clipping can continue allocating intersections.
+ 	unsigned mesh_clip_mask = 15;
+ 	point_t *model_points = nullptr;
+-	const uint16_t *face_points = nullptr;
+-	if (indexed && rom_model) {
++	const VitaModelFace *program = nullptr;
++	if (indexed && rom_model && object_texture>=0x40000 &&
++		rom_model->texture_increments < 0x100000-object_texture) {
+ 		const auto &v = *m_view;
+ 		if (rom_model->bounded && rom_model->face_count >= 12 && !v.vxx && !v.vyy && !v.vzz &&
+ 			!v.ayys && v.ayyc == 1 && std::all_of(v.translation,v.translation+12,
+@@ -1884,7 +1886,7 @@
+ 		require_geometry_space(count - 2, 0);
+ 		model_points = old_p0;
+ 		m_pointpt += count - 2;
+-		face_points = vita_model_faces + rom_model->faces;
++		program = vita_model_draws + rom_model->faces;
+ 		const auto *offsets = vita_model_vertices + rom_model->vertices;
+ 		for (unsigned vertex = 2; vertex < count; ++vertex) {
+ 			point_t &p = model_points[vertex];
+@@ -1940,9 +1942,26 @@
+ 	const uint32_t first_face = poly_adr;
+ #endif
+ 
+-	for (int i = 0; i < size; i++)
+-	{
+-		if (poly_adr >= polygon_words) {
++	// The native program contains only drawable faces in the arcade's exact
++	// order. Partial submissions and mutable polygon RAM use the strip reader.
++	const auto draw_faces = [&]<bool prepared>() {
++	const uint32_t iterations =
++#ifdef VR_NATIVE_MESH
++		prepared ? rom_model->draw_count :
++#endif
++		size;
++	for (uint32_t instruction = 0; instruction < iterations; ++instruction)
++	{
++		int i = int(instruction);
++#ifdef VR_NATIVE_MESH
++		const VitaModelFace *face = prepared ? program + instruction : nullptr;
++		if (face) {
++			i = face->source;
++			poly_adr = first_face + 10*i;
++			tex_adr = object_texture + face->texture;
++		}
++#endif
++		if (!prepared && poly_adr >= polygon_words) {
+ 			invalid("unterminated object", poly_adr);
+ 			break;
+ 		}
+@@ -1956,16 +1975,19 @@
+ 		uint32_t flags = *reinterpret_cast<uint32_t*>(poly_data + poly_adr);
+ 
+ 		int type = flags & 3;
+-		if (!type)
++		if (!prepared && !type)
+ 			break;
+ 
+-		if (polygon_words - poly_adr < 10) {
++		if (!prepared && polygon_words - poly_adr < 10) {
+ 			invalid("truncated object polygon", poly_adr);
+ 			break;
+ 		}
+-		if (flags & 0x00001000)
+-			tex_adr++;
+-		if (tex_adr >= 0x100000) {
++		if ((flags & 0x00001000)
++#ifdef VR_NATIVE_MESH
++			&& !face
++#endif
++			) tex_adr++;
++		if (!prepared && tex_adr >= 0x100000) {
+ 			invalid("object texture address out of range", poly_adr);
+ 			break;
+ 		}
+@@ -1977,7 +1999,7 @@
+ 		int lightmode = ((flags >> 17) & 15) | ((flags & 0x00400000) ? 0x80 : 0);
+ 
+ #ifdef VR_NATIVE_MESH
+-		if (!model_points)
++		if constexpr (!prepared)
+ #endif
+ 			require_geometry_space(2, 0);
+ 		point_t *p0, *p1;
+@@ -1990,14 +2012,18 @@
+ 
+ #ifdef VR_NATIVE_MESH
+ 		unsigned refs = 0;
+-		if (indexed) {
+-			const unsigned cursor = ref_start + i;
+-			refs = mesh_refs[mesh_pages[cursor >> 7] * 128 + (cursor & 127)];
+-			shade_valid &= ~(1u << (i & 31));
+-			if (model_points) {
+-				p0 = model_points + face_points[2*i];
+-				p1 = model_points + face_points[2*i+1];
++		if (prepared || indexed) {
++			if (face) {
++				refs = face->shade & 0x8000;
++				old_p1 = model_points + face->old1;
++				old_p0 = model_points + face->old0;
++				p0 = model_points + face->first;
++				p1 = model_points + face->second;
++				old_p0_projected = old_p1_projected = false;
+ 			} else {
++				const unsigned cursor = ref_start + i;
++				refs = mesh_refs[mesh_pages[cursor >> 7] * 128 + (cursor & 127)];
++				shade_valid &= ~(1u << (i & 31));
+ 				p0 = place(poly_data + poly_adr + 4, 2*i, refs & 31, refs & 0x8000);
+ 				if (type == 2) {
+ 					p1 = positions[(2*i+1) & 31] = p0;
+@@ -2046,7 +2072,7 @@
+ 		unsigned lighting_evaluations = 0;
+ #endif
+ 
+-		if (!link)
++		if (!prepared && !link)
+ 			goto next;
+ 
+ 		cquad.p[0] = old_p1;
+@@ -2086,8 +2112,8 @@
+ 		// Preserve the sort-depth update above even when no pixels can survive clipping.
+ 		if (clipped_object) goto next;
+ #ifdef VR_NATIVE_MESH
+-		if (indexed && !mesh_clip_mask) clip_level = 4;
+-		else if (indexed) {
++		if ((prepared || indexed) && !mesh_clip_mask) clip_level = 4;
++		else if (prepared || indexed) {
+ 			const auto clip_code = [&](point_t *p) -> unsigned {
+ 				if (p->mesh_clip == 0xff) {
+ 					view_t *view = m_view.get();
+@@ -2130,6 +2156,8 @@
+ 			if (clipped) goto next;
+ 			if (!crossing) clip_level = 4;
+ 		}
++		if (prepared && clip_out == 15 && early_face_rejection && !open && !colours &&
++			!effect.polygon && !effect.material && !effect.colour) goto next;
+ 		if (colours && size_t(i) < colours->size() && (*colours)[i] != UINT32_MAX)
+ 			cquad.col = (*colours)[i];
+ 		else {
+@@ -2157,8 +2185,12 @@
+ #ifdef VR_NATIVE_MESH
+ 				const unsigned distance = (refs >> 10) & 31;
+ 				const unsigned previous = (unsigned(i) - distance) & 31;
+-				if (distance && distance <= unsigned(i) && (shade_valid & (1u << previous))) {
+-					const auto &cached = shades[previous];
++				const unsigned normal_key = face ? face->shade & 0x7fff : 0;
++				const unsigned slot = normal_key ? normal_key & 63 : unsigned(i) & 31;
++				const bool hit = normal_key ? shade_keys[slot] == normal_key :
++					distance && distance <= unsigned(i) && (shade_valid & (1u << previous));
++				if (hit) {
++					const auto &cached = shades[normal_key ? slot : previous];
+ 					lumval = cached.value; lum_from = cached.from; lum_to = cached.to;
+ 				} else
+ #endif
+@@ -2197,9 +2229,10 @@
+ 					}
+ 				}
+ #ifdef VR_NATIVE_MESH
+-				if (indexed) {
+-					shades[i & 31] = {lumval, lum_from, lum_to};
+-					shade_valid |= 1u << (i & 31);
++				if (prepared || indexed) {
++					shades[slot] = {lumval, lum_from, lum_to};
++					if (normal_key) shade_keys[slot] = normal_key;
++					else shade_valid |= 1u << slot;
+ 				}
+ #endif
+ 			}
+@@ -2284,7 +2317,10 @@
+ #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
+ 		const auto before_clip = m_quadpt;
+ #endif
+-		fclip_push_quad(clip_level, cquad, clip_out);
++		if (prepared && clip_level == 4) {
++			require_geometry_space(0,1);
++			*m_quadpt++ = cquad;
++		} else fclip_push_quad(clip_level, cquad, clip_out);
+ #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
+ 		if (lighting_evaluations) {
+ 			auto &counts = *benchmark_face_lighting;
+@@ -2311,6 +2347,9 @@
+ 		}
+ 
+ 	next:
++#ifdef VR_NATIVE_MESH
++		if (face) continue;
++#endif
+ 		poly_adr += 10;
+ 		switch (link) {
+ 			case 0:
+@@ -2333,6 +2372,13 @@
+ 	// Each completed face advances the ROM cursor even when it emits no geometry.
+ 	if (counts) counts->faces += (poly_adr - first_face) / 10;
+ #endif
++	};
++#ifdef VR_NATIVE_MESH
++	if (program) draw_faces.operator()<true>();
++	else
++#endif
++		draw_faces.operator()<false>();
++
+ 	if (open) {
+ 		const auto view_of = [&](glm::vec3 m) {
+ 			point_t p;

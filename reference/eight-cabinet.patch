@@ -1,0 +1,221 @@
+diff --git i/src/machine/link_packet.h w/src/machine/link_packet.h
+index b137299..52ee10b 100644
+--- i/src/machine/link_packet.h
++++ w/src/machine/link_packet.h
+@@ -60,8 +60,8 @@ public:
+ 	bool take(std::span<const uint8_t> bytes)
+ 	{
+ 		if (bytes.size() != PACKET_SIZE || !std::equal(bytes.begin(), bytes.begin() + 4, "M1LB") ||
+-			bytes[4] != 3 || bytes[5] != m_peer || m_peer < 1 || m_peer > 4 || bytes[7] > 4 ||
+-			!(bytes[20] & 1) || (bytes[20] & 0xf0) || get32(bytes.data() + 8) != m_generation)
++			bytes[4] != 3 || bytes[5] != m_peer || m_peer < 1 || m_peer > m1comm::max_cabinets || bytes[7] > 4 ||
++			!(bytes[20] & 1) || get32(bytes.data() + 8) != m_generation)
+ 			return false;
+ 		for (size_t i : {size_t(21), size_t(22), size_t(23)})
+ 			if (bytes[i]) return false;
+diff --git i/src/machine/m1comm.h w/src/machine/m1comm.h
+index bac2912..ec3c8f0 100644
+--- i/src/machine/m1comm.h
++++ w/src/machine/m1comm.h
+@@ -15,6 +15,8 @@ class m1comm
+ {
+ public:
+ 	using memory = std::array<uint8_t, 0x1000>;
++	static constexpr unsigned max_cabinets = 8;
++	static_assert(0x10 + (1 + max_cabinets) * 0x1c4 <= std::tuple_size_v<memory>);
+ 	using exchange = std::function<bool(const memory &, memory &)>;
+ 
+ 	explicit m1comm(exchange transfer) : m_transfer(std::move(transfer)) {}
+@@ -113,8 +115,8 @@ public:
+ 	{
+ 		if (!m_cn) return;
+ 		if (m_failed) { m_shared[0] = 0xff; return; }
+-		if (id < 1 || id > cabinets.size() || cabinets.size() < 2 || cabinets.size() > 4)
+-			throw std::invalid_argument("Model 1 link requires two to four cabinets and a valid ID");
++		if (id < 1 || id > cabinets.size() || cabinets.size() < 2 || cabinets.size() > max_cabinets)
++			throw std::invalid_argument("Model 1 link requires two to eight cabinets and a valid ID");
+ 		for (size_t i = 0; i < cabinets.size(); i++)
+ 			if (cabinets[i][1] != (i == 0 ? 1 : 2))
+ 				throw std::invalid_argument("Model 1 link requires one master followed by slaves");
+diff --git i/tests/games/vr/lan_test.cpp w/tests/games/vr/lan_test.cpp
+index ac7528c..21fe2de 100644
+--- i/tests/games/vr/lan_test.cpp
++++ w/tests/games/vr/lan_test.cpp
+@@ -1,3 +1,5 @@
++#include "../../../src/games/vr/room_cup.h"
++#include <filesystem>
+ #include "../../../src/host/regions.h"
+ #include "../../../src/games/vr/gameplay.h"
+ #include "../../../src/games/vr/link.h"
+@@ -176,11 +178,11 @@ static void network_board()
+ 
+ static void network_group(int count, bool retirement = true, bool guest_without_policy = false)
+ {
+-	const lan_config config{{'T', 'V', 'R', 'G'}, 3, 29878, 0, 0, 0, LAN_LINK, 0, 4};
+-	std::array<std::unique_ptr<lan_session>, 5> sessions;
+-	std::array<std::unique_ptr<model1>, 4> machines;
+-	std::array<model1_lan, 4> adapters;
+-	std::array<int, 4> retirement_calls{};
++	const lan_config config{{'T', 'V', 'R', 'G'}, 3, 29878, 0, 0, 0, LAN_LINK, 0, count, count == 8};
++	std::vector<std::unique_ptr<lan_session>> sessions(count + 1);
++	std::vector<std::unique_ptr<model1>> machines(count);
++	std::vector<model1_lan> adapters(count);
++	std::vector<int> retirement_calls(count);
+ 	uint64_t now = 0;
+ 	for (int i = 0; i <= count; i++) {
+ 		sessions[i] = std::make_unique<lan_session>(config);
+@@ -199,12 +201,12 @@ static void network_group(int count, bool retirement = true, bool guest_without_
+ 		assert(sessions[i]->in_room());
+ 	}
+ 	assert(sessions[0]->members().size() == unsigned(count));
+-	if (count == 4) {
+-		assert(sessions[4]->search());
+-		for (int n = 0; n < 180 && sessions[4]->rooms().empty(); n++) transport();
+-		assert(!sessions[4]->rooms().empty() && sessions[4]->join(sessions[4]->rooms().front()));
+-		for (int n = 0; n < 180 && sessions[4]->error().empty(); n++) transport();
+-		assert(sessions[4]->error() == "LAN: ROOM FULL");
++	{
++		assert(sessions[count]->search());
++		for (int n = 0; n < 180 && sessions[count]->rooms().empty(); n++) transport();
++		assert(!sessions[count]->rooms().empty() && sessions[count]->join(sessions[count]->rooms().front()));
++		for (int n = 0; n < 180 && sessions[count]->error().empty(); n++) transport();
++		assert(sessions[count]->error() == "LAN: ROOM FULL");
+ 	}
+ 	assert(sessions[0]->start({}));
+ 	for (int n = 0; n < 180 && sessions[count - 1]->role() != LAN_PLAYING; n++) transport();
+@@ -221,7 +223,7 @@ static void network_group(int count, bool retirement = true, bool guest_without_
+ 			snapshot[0x10 + 0x50] = 0xd7;
+ 			return snapshot;
+ 		};
+-		assert(sessions[i]->role() == LAN_PLAYING && adapters[i].begin(*sessions[i], 81, policy));
++		assert(sessions[i]->role() == LAN_PLAYING && adapters[i].begin(*sessions[i], 81, policy, count));
+ 		assert(adapters[i].player() == i + 1 && adapters[i].role() == (i ? 2 : 1));
+ 		model1::regions regions;
+ 		regions.title = game::id{"vr"};
+@@ -246,7 +248,7 @@ static void network_group(int count, bool retirement = true, bool guest_without_
+ 		assert(!adapters[i].ready_for_frame(*machines[i]));
+ 	}
+ 	int alive = count;
+-	std::array<bool, 4> connected{true, true, true, true};
++	std::vector<bool> connected(count, true);
+ 	auto poll = [&](int skip = -1) {
+ 		transport();
+ 		for (int i = 0; i < count; i++)
+@@ -257,6 +259,42 @@ static void network_group(int count, bool retirement = true, bool guest_without_
+ 			}
+ 	};
+ 	for (int n = 0; n < 60; n++) poll();
++    if (count == 8) {
++        // Drive the production results recorder through the same RAM and UDP adapters
++        // as a real race. Mix finishers and timeouts, then improve the winner's record.
++        std::vector<game::vr::room_cup> cups(count);
++        char dir[] = "/tmp/vr-linked-cup-XXXXXX";
++        assert(mkdtemp(dir));
++        for (int i = 0; i < count; ++i)
++            cups[i].begin(sessions[i]->members(true), std::string(dir)+"/"+std::to_string(i));
++        auto observe = [&](int course, int phase, int base) {
++            for (int i = 0; i < count; ++i) {
++                auto &ram = machines[i]->work_ram();
++                ram[0x1934] = course;
++                ram[0x1138] = phase == 0x19 && i == 7 ? 0x1c : phase;
++                model1_link::put32(&ram[0x1168], uint32_t(base + 30*i));
++                cups[i].update(*machines[i], adapters[i]);
++            }
++            poll();
++        };
++        observe(2,0x19,30); // A finish without a starting grid cannot count.
++        assert(!std::filesystem::exists(std::string(dir)+"/0"));
++        for (int race = 0; race < 4; ++race) {
++            const int course = (race+2)%3;
++            const int base = race == 3 ? 3000 : 3600;
++            for (int phase : {0, 0x12, 0x14, 0x19}) observe(course,phase,base);
++            for (int n=0; n<12; ++n) observe(course,0x1c,base);
++        }
++        for (const auto &cup : cups) {
++            const auto &lines=cup.lines();
++            assert(lines==cups.front().lines() && lines[0].find("3/3")!=std::string::npos);
++            assert(lines[2].find("30 2:00.00")!=std::string::npos);
++            assert(lines[9].find("DNF")!=std::string::npos);
++            assert(lines[11]=="Big Forest   1:40.00   #1");
++        }
++        std::filesystem::remove_all(dir);
++        puts("Linked cup: three rounds, eight cabinets, finishes, timeout and improved room record passed");
++    }
+ 	for (int i = 0; i < count; i++) {
+ 		const auto &board = *machines[i]->link();
+ 		assert(board.read(2) == i + 1 && board.read(3) == count && board.read(6) == 0x60);
+@@ -338,13 +376,13 @@ struct delivery
+ };
+ 
+ static int asynchronous(const char *dir, bool impaired, bool grand_prix, int count, bool dropout,
+-	bool results_compositor)
++	bool results_compositor, int cycles = 10, int link_delay_us = 0)
+ {
+-	std::array<std::unique_ptr<model1>, 4> machines;
+-	std::array<rec::context, 4> runtimes;
+-	std::array<std::array<model1_link::receiver, 4>, 4> peers;
+-	std::array<std::unique_ptr<game::auto_play>, 4> drivers;
+-	std::array<uint32_t, 4> sequences{};
++	std::array<std::unique_ptr<model1>, m1comm::max_cabinets> machines;
++	std::array<rec::context, m1comm::max_cabinets> runtimes;
++	std::array<std::array<model1_link::receiver, m1comm::max_cabinets>, m1comm::max_cabinets> peers;
++	std::array<std::unique_ptr<game::auto_play>, m1comm::max_cabinets> drivers;
++	std::array<uint32_t, m1comm::max_cabinets> sequences{};
+ 	bool departed = false;
+ 	const int departed_index = count == 4 ? 1 : count - 1;
+ 	auto connected = [&](int i) { return !departed || i != departed_index; };
+@@ -370,10 +408,11 @@ static int asynchronous(const char *dir, bool impaired, bool grand_prix, int cou
+ 		m.reset();
+ 		runtimes[p].attach(m.cpu(), "vr");
+ 	}
+-	std::array<int64_t, 4> next{};
++	std::array<int64_t, m1comm::max_cabinets> next{};
+ 	for (int p = 0; p < count; p++) next[p] = impaired ? p * 170000 : 0;
+-	std::array<int, 4> previous{-1, -1, -1, -1}, races{}, race_frames{}, results{};
+-	std::array<bool, 4> saw_results{};
++	std::array<int, m1comm::max_cabinets> previous{-1, -1, -1, -1}, races{}, race_frames{}, results{};
++	std::array<bool, m1comm::max_cabinets> saw_results{};
++	previous.fill(-1);
+ 	int start_at = 2400, completed = 0;
+ 	int results_frames = 0, moving_results = 0, still_results = 0;
+ 	bool results_prepared = false, slide_changed_since_picture = false;
+@@ -414,10 +453,10 @@ static int asynchronous(const char *dir, bool impaired, bool grand_prix, int cou
+ 				const bool gap = impaired && elapsed % 1800 >= 900 && elapsed % 1800 < 912;
+ 				for (int to = 0; to < count; to++)
+ 					if (connected(to) && to != p && !gap && (!impaired || random() % 100 >= 10)) {
+-						queue.push_back({now + (impaired ? int64_t(random() % 50001) : 0), to, p, packet});
+-						if (impaired && random() % 10 == 0) queue.push_back({now + 60000, to, p, packet});
++						queue.push_back({now + link_delay_us + (impaired ? int64_t(random() % 50001) : 0), to, p, packet});
++						if (impaired && random() % 10 == 0) queue.push_back({now + link_delay_us + 60000, to, p, packet});
+ 					}
+-				std::array<m1comm::memory, 4> snapshots{};
++				std::array<m1comm::memory, m1comm::max_cabinets> snapshots{};
+ 				bool ready = true;
+ 				for (int other = 0; other < count; other++) {
+ 					if (other == p) snapshots[other] = m.link()->snapshot();
+@@ -506,7 +545,7 @@ static int asynchronous(const char *dir, bool impaired, bool grand_prix, int cou
+ 				completed, races[0], races[1], results[0], results[1]);
+ 			for (int i = 0; i < count; i++)
+ 				if (connected(i) && (races[i] != completed || !saw_results[i])) return 1;
+-			if (completed == (dropout ? 2 : 10)) {
++			if (completed == (dropout ? 2 : cycles)) {
+ 				if (results_compositor) {
+ 					fprintf(stderr, "VR LAN results: compositing check did not reach 300 frames\n");
+ 					return 1;
+@@ -532,11 +571,16 @@ static int asynchronous(const char *dir, bool impaired, bool grand_prix, int cou
+ 
+ int main(int argc, char **argv)
+ {
++	if (argc == 3 && !strcmp(argv[1], "--eight-latency-reference"))
++		return asynchronous(argv[2], true, false, 8, false, false, 1, 100000);
++	if (argc == 3 && !strcmp(argv[1], "--eight-rom-reference"))
++		return asynchronous(argv[2], false, false, 8, false, false, 1);
+ 	codec();
+ 	retirement_policy();
+ 	network_board();
+ 	network_group(3);
+ 	network_group(4);
++	network_group(8);
+ 	network_group(3, false);
+ 	network_group(3, true, true);
+ 	if (argc == 1) return 0;

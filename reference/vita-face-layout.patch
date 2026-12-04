@@ -1,0 +1,82 @@
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -2098,9 +2098,12 @@
+ 			poly_data[poly_adr + 4], poly_data[poly_adr + 5], poly_data[poly_adr + 6],
+ 			poly_data[poly_adr + 7], poly_data[poly_adr + 8], poly_data[poly_adr + 9]);
+ #endif
+-		uint32_t flags = *reinterpret_cast<uint32_t*>(poly_data + poly_adr);
++		const uint32_t flags = prepared ? 0 : std::bit_cast<uint32_t>(poly_data[poly_adr]);
+ 
+ 		int type = flags & 3;
++#ifdef VR_NATIVE_MESH
++		if constexpr (prepared) type = face->style & 3;
++#endif
+ 		if (!prepared && !type)
+ 			break;
+ 
+@@ -2129,9 +2132,14 @@
+ #endif
+ 			require_geometry_space(2, 0);
+ 		point_t *p0, *p1;
+-		glm::vec3 vn(poly_data[poly_adr + 1], poly_data[poly_adr + 2], poly_data[poly_adr + 3]);
+-		if (!prepared && effect.normal) effect.normal(vn.x, vn.y, vn.z);
+-		const glm::vec3 vn_model = vn;
++		glm::vec3 vn{};
++		if constexpr (!prepared) {
++			vn = {poly_data[poly_adr + 1], poly_data[poly_adr + 2], poly_data[poly_adr + 3]};
++			if (effect.normal) effect.normal(vn.x, vn.y, vn.z);
++		}
++#ifdef VR_NATIVE_MESH
++		if constexpr (prepared) lightmode = face->light;
++#endif
+ 		if (effect.lightmode >= 0) lightmode = effect.lightmode;
+ 
+ 		int link = (flags >> 8) & 3;
+@@ -2187,6 +2195,15 @@
+ 		}
+ #endif
+ 
++#ifdef VR_NATIVE_MESH
++		const bool two_sided = prepared ? bool(face->style & 16) : bool(flags & 0x4000);
++		const unsigned sort_mode = prepared ? ((face->style >> 2) & 3) : ((flags >> 10) & 3);
++		const bool moire = prepared ? bool(face->style & 32) : bool(flags & 0x2000);
++#else
++		const bool two_sided = flags & 0x4000, moire = flags & 0x2000;
++		const unsigned sort_mode = (flags >> 10) & 3;
++#endif
++
+ 		quad_t cquad;
+ 		// Original cabinet lists sort the spinning SEGA logo at its submitted depth.
+ 		cquad.foreground = !inside && foreground && !(m_original_cabinet && !m_view->hd_raster && !m_ext);
+@@ -2208,10 +2225,10 @@
+ 		if (!prepared && extra_check && eye_through(cquad)) { m_extra_crossed = true; extra_check = false; }
+ 		if (!prepared && m_probing) goto next;
+ 
+-		if (!(flags & 0x00004000) && view_determinant(old_p1, old_p0, p0) > 0)
++		if (!two_sided && view_determinant(old_p1, old_p0, p0) > 0)
+ 			goto next;
+ 
+-		switch ((flags >> 10) & 3)
++		switch (sort_mode)
+ 		{
+ 			case 0:
+ 				cquad.z = old_z;
+@@ -2321,6 +2338,9 @@
+ 				} else
+ #endif
+ 				{
++					// Load the immutable face normal only when shading needs it.
++					if constexpr (prepared) vn = {poly_data[poly_adr + 1], poly_data[poly_adr + 2], poly_data[poly_adr + 3]};
++					const glm::vec3 vn_model = vn;
+ 					auto lum_of = [&](glm::vec3 n, glm::vec3 light) {
+ #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
+ 						if (benchmark_face_lighting) ++lighting_evaluations;
+@@ -2425,7 +2445,7 @@
+ 		}
+ 
+ 		if (!inside && open) top_colours.push_back({ uint32_t(i), uint32_t(cquad.col) });
+-		if (flags & 0x00002000)
++		if (moire)
+ 			cquad.col |= MOIRE;
+ 
+ 		// Early rejection only uses view-space coordinates. A skipped face can still

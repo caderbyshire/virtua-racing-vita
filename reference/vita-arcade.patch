@@ -1,0 +1,98 @@
+diff --git i/src/machine/mame_lite.h w/src/machine/mame_lite.h
+index 17ba325..62c99c4 100644
+--- i/src/machine/mame_lite.h
++++ w/src/machine/mame_lite.h
+@@ -8,7 +8,7 @@
+ #include <deque>
+ #include <cstdlib>
+ #include <new>
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__vita__)
+ #include <malloc.h>
+ #endif
+ 
+@@ -34,6 +34,8 @@ template <class T> struct page_allocator
+ 	{
+ #ifdef _WIN32
+ 		void *p = _aligned_malloc(std::max<size_t>(bytes(n), PAGE), PAGE);
++#elif defined(__vita__)
++		void *p = memalign(PAGE, std::max<size_t>(bytes(n), PAGE));
+ #elif defined(__ANDROID__)
+ 		void *p = nullptr;
+ 		if (posix_memalign(&p, PAGE, std::max<size_t>(bytes(n), PAGE)) != 0) p = nullptr;
+diff --git i/src/machine/model1_video.cpp w/src/machine/model1_video.cpp
+index 5963017..7f06587 100644
+--- i/src/machine/model1_video.cpp
++++ w/src/machine/model1_video.cpp
+@@ -27,8 +27,14 @@
+ enum { FRAC_SHIFT = 16 };
+ enum { MOIRE = 0x01000000 };
+ constexpr uint32_t MOIRE_MARK = 0x01000000;   // in a drawn pixel's unused top byte: already shaded
++#ifdef __vita__
++// Big Forest's pre-race scene has a much higher vertex count than attract mode.
++constexpr int GEOMETRY_QUADS = 131072;
++constexpr int GEOMETRY_POINTS = 524288;
++#else
+ constexpr int GEOMETRY_QUADS = 1000000;
+ constexpr int GEOMETRY_POINTS = GEOMETRY_QUADS * 2;
++#endif
+ thread_local int model1::s_cur_quad = 0;
+ thread_local bool model1::s_cur_mshadow = false;
+ // The polygons are drawn in row bands, several at once (draw_quads): each band notes its own
+@@ -991,8 +997,8 @@ void model1::require_geometry_space(int points, int quads) const
+ {
+ 	if (m_pointpt - m_pointdb.get() + points > GEOMETRY_POINTS ||
+ 		m_quadpt - m_quaddb.get() + quads > GEOMETRY_QUADS) {
+-		fprintf(stderr, "Model 1 renderer: geometry capacity exceeded (%td points, %td quads)\n",
+-			m_pointpt - m_pointdb.get(), m_quadpt - m_quaddb.get());
++		fprintf(stderr, "Model 1 renderer: geometry capacity exceeded (%ld points, %ld quads)\n",
++			long(m_pointpt - m_pointdb.get()), long(m_quadpt - m_quaddb.get()));
+ 		std::abort();
+ 	}
+ }
+@@ -3256,7 +3262,7 @@ bool model1::bench3d(int reps, double &cpu_ms, double &gpu_ms, long long *differ
+ 	std::vector<quad_t> qs;
+ 	uint32_t seed = 0x1234567;
+ 	auto rnd = [&] { seed = seed * 1664525u + 1013904223u; return float(seed >> 8) / float(1 << 24); };
+-	auto quad = [&](float x, float y, float w, float h, float skew, uint32_t col, uint32_t obj) {
++	auto add_quad = [&](float x, float y, float w, float h, float skew, uint32_t col, uint32_t obj) {
+ 		const float xs[4] = { x, x + w, x + w + skew, x + skew }, ys[4] = { y, y, y + h, y + h };
+ 		for (int k = 0; k < 4; k++) {
+ 			point_t p;
+@@ -3268,14 +3274,14 @@ bool model1::bench3d(int reps, double &cpu_ms, double &gpu_ms, long long *differ
+ 		qs.back().obj = obj;
+ 	};
+ 	// the backdrop's and the floor's, far to near (a stage's model)
+-	for (int i = 0; i < 60; i++) quad(rnd() * W, H * 0.2f + rnd() * H * 0.2f, W * (0.05f + 0.1f * rnd()), H * 0.1f * rnd() + 4, 0, (seed & 0xffffff) & 0x7f7f7f, 0x10000);
++	for (int i = 0; i < 60; i++) add_quad(rnd() * W, H * 0.2f + rnd() * H * 0.2f, W * (0.05f + 0.1f * rnd()), H * 0.1f * rnd() + 4, 0, (seed & 0xffffff) & 0x7f7f7f, 0x10000);
+ 	for (int r = 0; r < 8; r++)
+-		for (int c = 0; c < 8; c++) quad(-W * 0.2f + c * W * 0.18f, H * 0.4f + r * H * 0.075f, W * 0.18f, H * 0.075f, W * 0.02f * (c - 4), 0x405060 + r * 0x010101 + c, 0x10000);
++		for (int c = 0; c < 8; c++) add_quad(-W * 0.2f + c * W * 0.18f, H * 0.4f + r * H * 0.075f, W * 0.18f, H * 0.075f, W * 0.02f * (c - 4), 0x405060 + r * 0x010101 + c, 0x10000);
+ 	// the fighters' shadows, then the fighters (small polygons, about a thousand)
+-	for (int i = 0; i < 16; i++) quad(W * 0.3f + rnd() * W * 0.4f, H * 0.78f + rnd() * H * 0.05f, W * 0.03f, H * 0.02f, 0, 0x01000000 | 0x202020, 0x90000);
++	for (int i = 0; i < 16; i++) add_quad(W * 0.3f + rnd() * W * 0.4f, H * 0.78f + rnd() * H * 0.05f, W * 0.03f, H * 0.02f, 0, 0x01000000 | 0x202020, 0x90000);
+ 	for (int i = 0; i < 1000; i++) {
+ 		const float cx = (i & 1) ? W * 0.4f : W * 0.6f;
+-		quad(cx + (rnd() - 0.5f) * W * 0.12f, H * 0.25f + rnd() * H * 0.55f, W * (0.004f + 0.012f * rnd()), H * (0.006f + 0.02f * rnd()), (rnd() - 0.5f) * 6, seed & 0x7f7f7f, 0x90000);
++		add_quad(cx + (rnd() - 0.5f) * W * 0.12f, H * 0.25f + rnd() * H * 0.55f, W * (0.004f + 0.012f * rnd()), H * (0.006f + 0.02f * rnd()), (rnd() - 0.5f) * 6, seed & 0x7f7f7f, 0x90000);
+ 	}
+ 	for (size_t i = 0; i < qs.size(); i++)
+ 		for (int k = 0; k < 4; k++) qs[i].p[k] = &pts[i * 4 + k];
+diff --git i/src/rt/rec_rt.cpp w/src/rt/rec_rt.cpp
+index 974217e..7ab7955 100644
+--- i/src/rt/rec_rt.cpp
++++ w/src/rt/rec_rt.cpp
+@@ -191,7 +191,12 @@ void attach(v60_device &c, std::string_view game)
+ 	cycles = 0;
+ 	c.m_cycles = &cycles;
+ 	reset_fallbacks();
+-	active->game_stack.assign(256 << 20, 0);   // deep: tail jumps between functions nest C frames
++	// Tail jumps between generated functions can nest native stack frames.
++#ifdef __vita__
++	active->game_stack.assign(12 << 20, 0);
++#else
++	active->game_stack.assign(256 << 20, 0);
++#endif
+ 	coro_init(&active->game_ctx, active->game_stack.data(), active->game_stack.size(), game_main, nullptr);
+ }
+ 

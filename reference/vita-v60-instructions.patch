@@ -1,0 +1,69 @@
+diff --git i/tools/recomp/emit.py w/tools/recomp/emit.py
+index 3d2d3af..b99f615 100644
+--- i/tools/recomp/emit.py
++++ w/tools/recomp/emit.py
+@@ -298,8 +298,64 @@ RE_F2SECOND = re.compile(r'F2DecodeSecondOperand\(&v60_device::(\w+),\s*(\d+)\);
+ RE_F2W2 = re.compile(r'F2WriteSecondOperand\((\d+)\);')
+ RE_F3 = re.compile(r'm_modadd = PC \+ 1;\s*m_moddim = (\d+);\s*(?://[^\n]*\n\s*)*(?:(m_amlength1) = )?(ReadAM|ReadAMAddress|WriteAM)\(\);')
+ 
++def extract_bitfield(pc, left_justify):
++    flags, source = u8(pc + 1), u8(pc + 2)
++    if flags & 0x40:
++        raise Unsupported('indexed bitfield source')
++    group = source >> 5
++    if group <= 2:
++        size = (1, 2, 4)[group]
++        offset = (u8, u16, u32)[group](pc + 3)
++        address = f'{R(source & 31)} + {h(offset // 8)}'
++        length = 1 + size
++    elif group == 3:
++        address, length, offset = R(source & 31), 1, 0
++    elif source == 0xf3:
++        address, length, offset = h(u32(pc + 3)), 5, 0
++    else:
++        raise Unsupported('bitfield source')
++    width = u8(pc + 2 + length)
++    if not 1 <= width <= 32:
++        raise Unsupported('variable or invalid bitfield width')
++    dest = pc + 3 + length
++    if not (flags & 0x20 and u8(dest) >> 5 == 3):
++        raise Unsupported('bitfield destination')
++    result = f'(m_op1 >> {offset % 8}) & {h((1 << width) - 1)}u'
++    if left_justify:
++        result = f'({result}) << {32 - width}'
++    return '\n'.join([
++        f'm_bamoffset = {offset % 8};',
++        f'm_amout = m_program->read_dword_unaligned({address});',
++        'm_flag1 = m_amflag; m_op1 = m_amout;',
++        f'm_amlength1 = {length}; m_lenop1 = {h((1 << width) - 1)}u;',
++        f'm_modwritevalw = {result};',
++        f'm_moddim = 2; m_modm = 1; m_modadd = {h(dest)}; m_modval = {h(u8(dest))};',
++        f'{R(u8(dest) & 31)} = m_modwritevalw;',
++        f'm_amlength2 = 1; return {length + 4};',
++    ])
++
+ def specialise(name, body, pc, modm=None):
+     """MAME handler body with its decode replaced by straight-line code for the bytes at pc."""
++    if name in ('opEXTBFZ', 'opEXTBFL'):
++        return extract_bitfield(pc, name == 'opEXTBFL')
++    if name == 'opPOP':
++        write, length = write_am(pc + 1, modm, 2, pc)
++        return '\n'.join([
++            f'm_modadd = {h(pc + 1)}; m_moddim = 2;',
++            'm_modwritevalw = m_program->read_dword_unaligned(SP);',
++            'SP += 4;',
++            f'm_modval = {h(u8(pc + 1))};',
++            *write, f'm_amlength1 = {length}; return {1 + length};',
++        ])
++    if name == 'opLDPR' and u8(pc + 1) < 32 and 0xe0 <= u8(pc + 2) <= 0xef:
++        source, index = u8(pc + 1), u8(pc + 2) & 15
++        return '\n'.join([
++            f'm_op1 = {source}; m_flag1 = 1; m_amlength1 = 0;',
++            f'm_moddim = 2; m_modm = 0; m_modadd = {h(pc + 2)}; m_modval = {h(u8(pc + 2))};',
++            f'm_amout = {index}; m_amlength2 = 1; m_op2 = m_amout; m_flag2 = m_amflag;',
++            f'{R(36 + index)} = {R(source)};',
++            'return 3;',
++        ])
+     b = body
+     l1_holder = {}
+ 

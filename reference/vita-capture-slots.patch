@@ -1,0 +1,113 @@
+--- a/src/machine/model1_interp.cpp
++++ b/src/machine/model1_interp.cpp
+@@ -276,11 +276,20 @@
+ void model1::index_objects(logic_frame &lf)
+ {
+ 	const std::vector<uint32_t> &owners = m_list_owner[m_picture_buffer];
+-	lf.slots.clear();
++    size_t used = 0;
++    const auto &previous = m_logic[1].slots;
++    auto next_slot = [&]() -> slot & {
++        if (used == lf.slots.size()) lf.slots.emplace_back();
++        return lf.slots[used++];
++    };
++    auto finish_index = [&] {
++        lf.slots.resize(used);
++    };
+ 	lf.zooms.clear();
+ 	lf.above_hud = false;
+ 	lf.visibility = m_list_visibility[m_picture_buffer];
+-	lf.slots.push_back({});                        // objects before the first matrix
++	slot *current = &next_slot();
++    *current = slot{};                        // objects before the first matrix
+ 	const uint16_t *l = lf.list.data();
+ 	auto rdi = [&](int a) { return uint32_t(l[a & 0x7fff] | l[(a + 1) & 0x7fff] << 16); };
+ 	auto rdf = [&](int a) { uint32_t v = rdi(a); float f; memcpy(&f, &v, 4); return f; };
+@@ -299,10 +308,10 @@
+ 		case 0: off += 2; break;
+ 		case 1: case 0x41:
+ 			record_zoom();
+-			if (rdi(off) == 0x41) lf.above_hud = lf.slots.back().above_hud = true;
+-			lf.slots.back().polys.push_back(rdi(off + 4));
+-			if (rdi(off) == 1 && lf.slots.back().visibility)
+-				lf.slots.back().objects.push_back({ rdi(off + 2), rdi(off + 4), rdi(off + 6) });
++			if (rdi(off) == 0x41) lf.above_hud = current->above_hud = true;
++			current->polys.push_back(rdi(off + 4));
++			if (rdi(off) == 1 && current->visibility)
++				current->objects.push_back({ rdi(off + 2), rdi(off + 4), rdi(off + 6) });
+ 			lf.objects++;
+ 			off += 8;
+ 			break;
+@@ -362,13 +371,51 @@
+ 				sl.extra = it->second;
+ 				for (const auto &object : sl.extra) sl.polys.push_back(object.polygon);
+ 			}
+-			lf.slots.push_back(std::move(sl));
+-			off += 26;
++            // The preceding capture gives a candidate run length. Validate each opcode
++            // in the live list before using its draw-to-slot mapping.
++            const size_t index = used;
++            slot &target = next_slot();
++            size_t draws = 0;
++            if (index < previous.size() && sl.extra.empty()) {
++                const auto &old = previous[index];
++                const size_t count = old.polys.size();
++                if (old.matrix_word == off && !old.retained && !old.above_hud &&
++                    old.extra.empty() && count && count <= size_t(0xffff - guard) &&
++                    off >= 0 && off <= 0x8000 - 26 &&
++                    count <= size_t((0x8000 - off - 26) / 8)) {
++                    size_t i = 0;
++                    while (i < count && rdi(off + 26 + int(i) * 8) == 1) ++i;
++                    if (i == count) draws = count;
++                }
++            }
++            off += 26;
++            if (draws) {
++                // The two history endpoints stay immutable. Only the retiring slot's
++                // allocations are available here. Owners, materials and transforms
++                // can change even when every draw opcode stays in the same place.
++                sl.polys.swap(target.polys);
++                sl.polys.resize(draws);
++                if (sl.visibility) {
++                    sl.objects.swap(target.objects);
++                    sl.objects.resize(draws);
++                }
++                record_zoom();
++                for (size_t i = 0; i < draws; ++i, off += 8) {
++                    const auto polygon = rdi(off + 4);
++                    sl.polys[i] = polygon;
++                    if (sl.visibility) sl.objects[i] = {rdi(off + 2), polygon, rdi(off + 6)};
++                }
++                lf.objects += int(draws);
++                guard += int(draws);
++            }
++            target = std::move(sl);
++            current = &target;
+ 			break;
+ 		}
+-		default: return;
+-		}
+-	}
++		default: finish_index(); return;
++		}
++	}
++    finish_index();
+ }
+ 
+ void model1::retain_culled_records(logic_frame &frame, const logic_frame &previous)
+@@ -502,7 +549,14 @@
+ 	const uint16_t *shown = (m_listctl[1] & 0x1f) == 0x1f ? picture_list() : nullptr;
+ 	if (shown && !same_display_list(shown)) {
+ 		logic_frame lf;
+-		lf.list.assign(shown, shown + 0x8000);
++        // The oldest history entry is retired by this capture. Its two live
++        // successors remain available for motion and visibility calculations.
++        lf.list.swap(m_logic_prev.list);
++        lf.slots.swap(m_logic_prev.slots);
++        if (lf.list.size() == 0x8000)
++            std::memcpy(lf.list.data(), shown, lf.list.size() * sizeof(*shown));
++        else
++            lf.list.assign(shown, shown + 0x8000);
+ 		lf.frame = int(m_frame);
+ 		lf.id = ++next_display_list_id;
+ 		lf.hscr = m_tiles.tile_r(0x5002);

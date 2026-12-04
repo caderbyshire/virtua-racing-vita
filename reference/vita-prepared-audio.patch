@@ -1,0 +1,138 @@
+--- a/src/machine/multipcm.h
++++ b/src/machine/multipcm.h
+@@ -18,10 +18,18 @@
+ 	// the sample ROM as the chip sees it (22-bit addresses, banking applied by the board)
+ 	std::function<uint8_t(uint32_t)> read_byte;
+ 
++#if defined(__vita__) || defined(VR_PREPARED_PCM)
++	bool load_waveforms(const char *path, const std::vector<uint8_t> &rom);
++	uint32_t waveform_bank = 0;
++#endif
++
+ protected:
+ 	struct sample_t
+ 	{
+ 		uint32_t m_start = 0;
++#if defined(__vita__) || defined(VR_PREPARED_PCM)
++		const uint32_t *wave_offsets = nullptr;
++#endif
+ 		uint32_t m_loop = 0;
+ 		uint32_t m_end = 0;
+ 		uint8_t m_attack_reg = 0;
+@@ -143,6 +151,11 @@
+ 	std::unique_ptr<int32_t[]> m_amplitude_table;
+ 	std::unique_ptr<int32_t[]> m_amplitude_scale_tables[8];
+ 	uint32_t m_clock;
++#if defined(__vita__) || defined(VR_PREPARED_PCM)
++	uint32_t m_wave_offsets[512][4]{};
++	std::vector<int16_t> m_wave_pool;
++	uint32_t m_active_voices = 0;
++#endif
+ };
+ 
+ class multipcm_device : public gew_pcm_device
+--- a/src/machine/multipcm.cpp
++++ b/src/machine/multipcm.cpp
+@@ -2,6 +2,7 @@
+ // MAME's gew.cpp and multipcm.cpp (BSD-3-Clause, copyright-holders: Miguel Angel Horna),
+ // without the device framework.
+ #include "multipcm.h"
++#include <bit>
+ #include <cmath>
+ 
+ #define M1_LOG(...) ((void)0)
+@@ -425,6 +426,9 @@
+ 
+ void gew_pcm_device::reset()
+ {
++#if defined(__vita__) || defined(VR_PREPARED_PCM)
++	m_active_voices = 0;
++#endif
+ 	for (int32_t slot = 0; slot < m_voices; ++slot)
+ 	{
+ 		m_slots[slot].m_playing = false;
+@@ -442,8 +446,14 @@
+ 		int32_t smpl = 0;
+ 		int32_t smpr = 0;
+ 		int32_t send = 0;
++#if defined(__vita__) || defined(VR_PREPARED_PCM)
++		for (uint32_t active = m_active_voices; active; active &= active - 1)
++		{
++			const unsigned sl = std::countr_zero(active);
++#else
+ 		for (int32_t sl = 0; sl < m_voices; ++sl)
+ 		{
++#endif
+ 			slot_t& slot = m_slots[sl];
+ 			if (slot.m_playing)
+ 			{
+@@ -458,6 +468,11 @@
+ 					spos = slot.m_sample.m_end - spos - 1;
+ 				}
+ 
++#if defined(__vita__) || defined(VR_PREPARED_PCM)
++				if (slot.m_sample.wave_offsets && spos < slot.m_sample.m_end)
++					csample = m_wave_pool[slot.m_sample.wave_offsets[waveform_bank] + spos];
++				else
++#endif
+ 				if (slot.m_sample.m_format & 4)  // 12-bit linear
+ 				{
+ 					offs_t adr = slot.m_sample.m_start + (spos >> 1) * 3;
+@@ -511,6 +526,9 @@
+ 				}
+ 
+ 				sample = (sample * envelope_generator_update(slot)) >> 10;
++#if defined(__vita__) || defined(VR_PREPARED_PCM)
++				if (!slot.m_playing) m_active_voices &= ~(uint32_t(1) << sl);
++#endif
+ 
+ 				smpl += (m_left_pan_table[vol] * sample) >> TL_SHIFT;
+ 				smpr += (m_right_pan_table[vol] * sample) >> TL_SHIFT;
+@@ -540,6 +558,9 @@
+ void multipcm_device::init_sample(sample_t &sample, uint32_t index)
+ {
+ 	uint32_t address = index * 12;
++#if defined(__vita__) || defined(VR_PREPARED_PCM)
++	sample.wave_offsets = m_wave_pool.empty() ? nullptr : m_wave_offsets[index];
++#endif
+ 
+ 	sample.m_start = (read_byte(address) << 16) | (read_byte(address + 1) << 8) | read_byte(address + 2);
+ 	sample.m_format = (sample.m_start>>20) & 0xfe;
+@@ -611,6 +632,13 @@
+ 					}
+ 				}
+ 			}
++#if defined(__vita__) || defined(VR_PREPARED_PCM)
++			{
++				const uint32_t bit = uint32_t(1) << (&slot - m_slots.get());
++				if (slot.m_playing) m_active_voices |= bit;
++				else m_active_voices &= ~bit;
++			}
++#endif
+ 			break;
+ 		case 5: // TL + Interpolation
+ 			slot.m_dest_total_level = (data >> 1) & 0x7f;
+--- a/src/machine/m1audio.cpp
++++ b/src/machine/m1audio.cpp
+@@ -57,6 +57,10 @@
+ 		uint32_t off = a < 0x100000 ? a : m_bank2 * 0x100000 + (a & 0xfffff);
+ 		return off < m_pcm2_rom.size() ? m_pcm2_rom[off] : 0;
+ 	};
++#ifdef __vita__
++	m_pcm1.load_waveforms("app0:audio/pcm1.vra", pcm1);
++	m_pcm2.load_waveforms("app0:audio/pcm2.vra", pcm2);
++#endif
+ 	m_pcm1.start();
+ 	m_pcm2.start();
+ 	m68k_init();
+@@ -314,6 +318,10 @@
+ 		// (kept between calls: this runs every scanline, and a new buffer each time was ~100k allocations a second)
+ 		auto &l1 = m_tmp[0], &r1 = m_tmp[1], &l2 = m_tmp[2], &r2 = m_tmp[3];
+ 		for (auto &t : m_tmp) t.resize(npcm);
++#ifdef __vita__
++		m_pcm1.waveform_bank = m_bank1;
++		m_pcm2.waveform_bank = m_bank2;
++#endif
+ 		m_pcm1.generate(l1.data(), r1.data(), npcm);
+ 		m_pcm2.generate(l2.data(), r2.data(), npcm);
+ 		for (int i = 0; i < npcm; i++) {

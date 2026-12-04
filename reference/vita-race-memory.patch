@@ -1,0 +1,146 @@
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -770,24 +770,53 @@
+ }
+ 
+ #ifdef VR_VITA_RAM_WORDS
+-// A native load may only cover a single ordinary bus region. Banked ROM,
+-// device registers and crossings retain the cabinet's ordered bus reads.
+-template<unsigned width>
+-static inline const uint8_t *read_memory_window(uint32_t address, const std::vector<uint8_t> &rom,
+-	const std::vector<uint8_t> &nvram, const std::vector<uint8_t> &work)
+-{
+-	const uint32_t a = address & 0xffffff;
+-	if (a - 0xf80000u <= 0x80000u - width) return rom.data() + a;
++// Only contiguous ordinary memory can use the host's little-endian loads.
++static_assert(std::endian::native == std::endian::little);
++template<unsigned width, class Bytes>
++static inline auto ram_window(uint32_t a, Bytes &nvram, Bytes &work) -> decltype(work.data())
++{
+ 	if (a - 0x500000u <= 0x40000u - width) return work.data() + (a - 0x500000u);
+ 	if (a - 0x400000u <= 0x10000u - width) return nvram.data() + (a - 0x400000u);
+ 	return nullptr;
+ }
++
++template<unsigned width>
++static inline const uint8_t *read_memory_window(uint32_t address, const std::vector<uint8_t> &rom,
++	uint32_t bank, const std::vector<uint8_t> &nvram, const std::vector<uint8_t> &work)
++{
++	const uint32_t a = address & 0xffffff;
++	if (a - 0xf80000u <= 0x80000u - width) return rom.data() + a;
++	if (const auto *p = ram_window<width>(a, nvram, work)) return p;
++	if (a <= 0x100000u - width || a - 0x200000u <= 0x100000u - width) return rom.data() + a;
++	if (a - 0x100000u <= 0x100000u - width) return rom.data() + bank + (a - 0x100000u);
++	return nullptr;
++}
++
++static inline bool trace_memory_writes()
++{
++	static const bool enabled = getenv("M1_WATCHW") != nullptr;
++	return enabled;
++}
++
++template<class T>
++static inline bool write_ram_window(uint32_t address, T value, std::vector<uint8_t> &nvram,
++	std::vector<uint8_t> &work, uint32_t watch)
++{
++	const uint32_t a = address & 0xffffff;
++	if (uint8_t *p = ram_window<sizeof(T)>(a, nvram, work)) {
++		// Preserve each byte enable and the order of stores around the watched word.
++		if (trace_memory_writes() || (watch >= (a & ~1u) && watch <= ((a + sizeof(T)-1) & ~1u))) return false;
++		std::memcpy(p, &value, sizeof value);
++		return true;
++	}
++	return false;
++}
+ #endif
+ 
+ uint8_t model1::read8(uint32_t a)
+ {
+ #ifdef VR_VITA_RAM_WORDS
+-	const auto *p = read_memory_window<1>(a, m_regions.maincpu, m_ram_a, m_ram_b);
++	const auto *p = read_memory_window<1>(a, m_regions.maincpu, m_bank_base, m_ram_a, m_ram_b);
+ 	const uint8_t value = p ? *p : uint8_t(bus_read16(a) >> ((a & 1) * 8));
+ #else
+ 	const uint8_t value = uint8_t(bus_read16(a) >> ((a & 1) * 8));
+@@ -798,14 +827,20 @@
+ 	}
+ 	return value;
+ }
+-void model1::write8(uint32_t a, uint8_t v) { bus_write16(a, uint16_t(v) << ((a & 1) * 8), (a & 1) ? 0xff00 : 0x00ff); }
++void model1::write8(uint32_t a, uint8_t v)
++{
++#ifdef VR_VITA_RAM_WORDS
++	if (write_ram_window(a, v, m_ram_a, m_ram_b, m_gameplay.work_ram_watch)) return;
++#endif
++	bus_write16(a, uint16_t(v) << ((a & 1) * 8), (a & 1) ? 0xff00 : 0x00ff);
++}
+ 
+ uint16_t model1::read16(uint32_t a)
+ {
+ #ifdef VR_VITA_RAM_WORDS
+ 	const uint32_t pc = m_maincpu.pc();
+ 	if (!m_gameplay.read_value || pc < m_gameplay.read_pc_first || pc > m_gameplay.read_pc_last) {
+-		if (const auto *p = read_memory_window<2>(a, m_regions.maincpu, m_ram_a, m_ram_b)) {
++		if (const auto *p = read_memory_window<2>(a, m_regions.maincpu, m_bank_base, m_ram_a, m_ram_b)) {
+ 			uint16_t value;
+ 			std::memcpy(&value, p, sizeof value);
+ 			return value;
+@@ -823,28 +858,18 @@
+ 
+ void model1::write16(uint32_t a, uint16_t v)
+ {
++#ifdef VR_VITA_RAM_WORDS
++	if (write_ram_window(a, v, m_ram_a, m_ram_b, m_gameplay.work_ram_watch)) return;
++#endif
+ 	if (a & 1) { write8(a, uint8_t(v)); write8(a + 1, uint8_t(v >> 8)); return; }
+ 	bus_write16(a, v, 0xffff);
+ }
+ 
+-#ifdef VR_VITA_RAM_WORDS
+-static_assert(std::endian::native == std::endian::little);
+-// Work RAM is ordinary byte-addressed memory between mapped boundaries.
+-static uint8_t *ram_word(uint32_t address, std::vector<uint8_t> &nvram, std::vector<uint8_t> &work)
+-{
+-	const uint32_t a = address - 0x400000, b = address - 0x500000;
+-	if (a <= 0xfffc) return nvram.data() + a;
+-	if (b <= 0x3fffc) return work.data() + b;
+-	return nullptr;
+-}
+-
+-#endif
+-
+ uint32_t model1::read32(uint32_t a)
+ {
+ 	uint32_t value;
+ #ifdef VR_VITA_RAM_WORDS
+-	const uint8_t *ram = read_memory_window<4>(a, m_regions.maincpu, m_ram_a, m_ram_b);
++	const uint8_t *ram = read_memory_window<4>(a, m_regions.maincpu, m_bank_base, m_ram_a, m_ram_b);
+ 	const uint32_t pc = m_maincpu.pc();
+ 	if (ram && (!m_gameplay.read_value || pc < m_gameplay.read_pc_first || pc > m_gameplay.read_pc_last))
+ 		std::memcpy(&value, ram, sizeof value);
+@@ -859,8 +884,8 @@
+ void model1::write32(uint32_t a, uint32_t v)
+ {
+ #ifdef VR_VITA_RAM_WORDS
+-	static const bool trace_writes = getenv("M1_WATCHW") != nullptr;
+-	if (!trace_writes && !(a & 3)) {
++	if (write_ram_window(a, v, m_ram_a, m_ram_b, m_gameplay.work_ram_watch)) return;
++	if (!(a & 3) && !trace_memory_writes()) {
+ 		// A long V60 store commits low first. No instruction or interrupt
+ 		// can run between the halves. The high write commits the geometry latch.
+ 		if (m_lle && (a - 0xd80000u < 0x20000u || a - 0xd20000u < 0x20000u)) {
+@@ -881,13 +906,6 @@
+ 			list_written(buffer, word + 1);
+ 			return;
+ 		}
+-	}
+-	uint8_t *ram = ram_word(a, m_ram_a, m_ram_b);
+-	const uint32_t watched = m_gameplay.work_ram_watch;
+-	if (ram && !trace_writes && (a < 0x500000 || !m_gameplay.work_ram_written ||
+-			watched < (a & ~1u) || watched > ((a + 3) & ~1u))) {
+-		std::memcpy(ram, &v, sizeof v);
+-		return;
+ 	}
+ #endif
+ 	write16(a, uint16_t(v));

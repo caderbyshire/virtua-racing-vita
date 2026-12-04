@@ -1,0 +1,56 @@
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -31,6 +31,7 @@
+ #include <SDL3/SDL_stdinc.h>
+ #include "vr-mesh.inc"
+ #include "vr-models.inc"
++#include "vita_light_scale.h"
+ #include <cfenv>
+ #if defined(__vita__) && defined(__ARM_NEON)
+ extern "C" const float vr_packed_model_positions[];
+@@ -2014,6 +2015,23 @@
+ #else
+ 	constexpr bool queued_projection=false;
+ #endif
++#ifdef VR_NATIVE_MESH
++#if defined(__vita__) && defined(__ARM_NEON)
++	const bool nearest_light = nearest_mesh;
++#else
++	const bool nearest_light = indexed && std::fegetround()==FE_TONEAREST;
++#endif
++#endif
++	const auto unit_normal = [&](const glm::vec3 &v) {
++#ifdef VR_NATIVE_MESH
++		const float squared = glm::dot(v,v);
++		float scale;
++		if (nearest_light && vita_light_scale(squared,scale)) return v * scale;
++		return v * glm::inversesqrt(squared);
++#else
++		return glm::normalize(v);
++#endif
++	};
+ 	const auto project = [&](point_t *p) {
+ #ifdef VR_NATIVE_MESH
+ 		if (indexed) {
+@@ -2310,10 +2328,10 @@
+ 							glm::vec3 rotated;
+ 							const auto &rotation=t==m_shade_from ? normal_from : normal_to;
+ 							if (rotation.apply(poly_data+poly_adr+1,refs&0x8000,rotated.x,rotated.y,rotated.z))
+-								return glm::normalize(rotated);
++								return unit_normal(rotated);
+ #endif
+ 							const glm::vec3 r1(t[0], t[3], t[6]), r2(t[1], t[4], t[7]), r3(t[2], t[5], t[8]);
+-							return glm::normalize(glm::vec3(glm::dot(vn_model, r1), glm::dot(vn_model, r2), glm::dot(vn_model, r3)));
++							return unit_normal(glm::vec3(glm::dot(vn_model, r1), glm::dot(vn_model, r2), glm::dot(vn_model, r3)));
+ 						};
+ 						const glm::vec3 light_from = m_shade_light[3] > 0 ? glm::vec3(m_shade_light[0], m_shade_light[1], m_shade_light[2]) : m_view->light;
+ 						const glm::vec3 first_normal = turned(m_shade_from);
+@@ -2328,7 +2346,7 @@
+ 						if (!mesh_transform.rotation.apply(poly_data+poly_adr+1,refs&0x8000,vn.x,vn.y,vn.z))
+ #endif
+ 							m_view->transform_vector(vn);
+-						lumval = lum_of(glm::normalize(vn), m_view->light);
++						lumval = lum_of(unit_normal(vn), m_view->light);
+ 					}
+ 				}
+ #ifdef VR_NATIVE_MESH

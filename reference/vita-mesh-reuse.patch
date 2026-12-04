@@ -1,0 +1,162 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -101,6 +101,8 @@
+ 		uint64_t screen_ns = 0, scene_3d_ns = 0;
+ 	} m_work;
+ 	bool benchmark_vertex_reuse = false;
++	bool prepare_vita_meshes();
++	bool vita_meshes_ready = false;
+ 	bool early_face_rejection = true;
+ #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
+ 	struct face_lighting_counts {
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -20,6 +20,18 @@
+ #include <glm/mat3x3.hpp>
+ #include <glm/matrix.hpp>
+ #include <glm/vec2.hpp>
++
++#ifdef VR_NATIVE_MESH
++#include <SDL3/SDL_stdinc.h>
++#include "vr-mesh.inc"
++
++bool model1::prepare_vita_meshes()
++{
++	const auto &rom = polygon_rom();
++	vita_meshes_ready = rom.size() == mesh_bytes && SDL_crc32(0, rom.data(), rom.size()) == mesh_crc;
++	return vita_meshes_ready;
++}
++#endif
+ 
+ #define LOG_TGP (1U << 1)
+ 
+@@ -1718,6 +1730,27 @@
+ 	transform(old_p0);
+ 	transform(old_p1);
+ 
++#ifdef VR_NATIVE_MESH
++	// Distances are relative to vertices/faces already visited in this
++	// object. The first face may start anywhere in the immutable ROM.
++	const bool indexed = vita_meshes_ready && !(object_polygon & 0x800000) &&
++		!effect.point && !effect.normal && !eye_from && !m_probing && !m_free_cam && !rear;
++	const unsigned first_face = poly_adr + 6;
++	const unsigned ref_start = (first_face % 10) * mesh_stride + first_face / 10;
++	std::array<glm::vec3, 32> positions;
++	struct lighting { int value, from, to; };
++	std::array<lighting, 32> shades;
++	uint32_t shade_valid = 0;
++	auto place = [&](point_t *p, unsigned vertex, unsigned distance) {
++		if (distance && distance <= vertex) {
++			const auto &xyz = positions[(vertex - distance) & 31];
++			p->x = xyz.x; p->y = xyz.y; p->z = xyz.z;
++		} else {
++			transform_uncached(p);
++		}
++		positions[vertex & 31] = {p->x, p->y, p->z};
++	};
++#endif
+ 	const auto project = [&](point_t *p) {
+ 		if (p->z > 0)
+ 			m_view->project_point(p);
+@@ -1789,13 +1822,30 @@
+ 
+ 		int link = (flags >> 8) & 3;
+ 
+-		transform(p0);
+-
+-		if (type == 2) {
+-			// This triangle duplicates the first vertex. Keep separate storage for later clipping.
+-			*p1 = *p0;
+-		} else {
+-			transform(p1);
++#ifdef VR_NATIVE_MESH
++		unsigned refs = 0;
++		if (indexed) {
++			const unsigned cursor = ref_start + i;
++			refs = mesh_refs[mesh_pages[cursor >> 7] * 128 + (cursor & 127)];
++			shade_valid &= ~(1u << (i & 31));
++			place(p0, 2*i, refs & 31);
++			if (type == 2) {
++				*p1 = *p0;
++				positions[(2*i+1) & 31] = positions[(2*i) & 31];
++			} else {
++				place(p1, 2*i+1, (refs >> 5) & 31);
++			}
++		} else
++#endif
++		{
++			transform(p0);
++
++			if (type == 2) {
++				// This triangle duplicates the first vertex. Keep separate storage for later clipping.
++				*p1 = *p0;
++			} else {
++				transform(p1);
++			}
+ 		}
+ 
+ #if 0
+@@ -1895,29 +1945,45 @@
+ 					clip_out = fclip_classify(clip_level, cquad);
+ 					if (clip_out == 15) goto next;
+ 				}
+-				auto lum_of = [&](glm::vec3 n, glm::vec3 light) {
++#ifdef VR_NATIVE_MESH
++				const unsigned distance = refs >> 10;
++				const unsigned previous = (unsigned(i) - distance) & 31;
++				if (distance && distance <= unsigned(i) && (shade_valid & (1u << previous))) {
++					const auto &cached = shades[previous];
++					lumval = cached.value; lum_from = cached.from; lum_to = cached.to;
++				} else
++#endif
++				{
++					auto lum_of = [&](glm::vec3 n, glm::vec3 light) {
+ #if defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)
+-					if (benchmark_face_lighting) ++lighting_evaluations;
++						if (benchmark_face_lighting) ++lighting_evaluations;
+ #endif
+-					float dif = glm::dot(n, light);
+-					float spec = compute_specular(n, light, dif, lightmode);
+-					float ln = m_view->lightparams[lightmode].a + m_view->lightparams[lightmode].d * std::max(0.0f, dif) + spec;
+-					return int(255.0f * std::min(1.0f, ln));
+-				};
+-				if (m_shade_from && m_alpha < 1) {
+-					auto turned = [&](const float *t) {
+-						const glm::vec3 r1(t[0], t[3], t[6]), r2(t[1], t[4], t[7]), r3(t[2], t[5], t[8]);
+-						return glm::normalize(glm::vec3(glm::dot(vn_model, r1), glm::dot(vn_model, r2), glm::dot(vn_model, r3)));
++						float dif = glm::dot(n, light);
++						float spec = compute_specular(n, light, dif, lightmode);
++						float ln = m_view->lightparams[lightmode].a + m_view->lightparams[lightmode].d * std::max(0.0f, dif) + spec;
++						return int(255.0f * std::min(1.0f, ln));
+ 					};
+-					const glm::vec3 light_from = m_shade_light[3] > 0 ? glm::vec3(m_shade_light[0], m_shade_light[1], m_shade_light[2]) : m_view->light;
+-					lum_from = lum_of(turned(m_shade_from), light_from);
+-					if (lum_from >= 0)
+-						lum_to = lum_of(turned(m_shade_to), m_view->light);
++					if (m_shade_from && m_alpha < 1) {
++						auto turned = [&](const float *t) {
++							const glm::vec3 r1(t[0], t[3], t[6]), r2(t[1], t[4], t[7]), r3(t[2], t[5], t[8]);
++							return glm::normalize(glm::vec3(glm::dot(vn_model, r1), glm::dot(vn_model, r2), glm::dot(vn_model, r3)));
++						};
++						const glm::vec3 light_from = m_shade_light[3] > 0 ? glm::vec3(m_shade_light[0], m_shade_light[1], m_shade_light[2]) : m_view->light;
++						lum_from = lum_of(turned(m_shade_from), light_from);
++						if (lum_from >= 0)
++							lum_to = lum_of(turned(m_shade_to), m_view->light);
++					}
++					if (lum_from < 0) {
++						m_view->transform_vector(vn);
++						lumval = lum_of(glm::normalize(vn), m_view->light);
++					}
+ 				}
+-				if (lum_from < 0) {
+-					m_view->transform_vector(vn);
+-					lumval = lum_of(glm::normalize(vn), m_view->light);
++#ifdef VR_NATIVE_MESH
++				if (indexed) {
++					shades[i & 31] = {lumval, lum_from, lum_to};
++					shade_valid |= 1u << (i & 31);
+ 				}
++#endif
+ 			}
+ 			int color = m_paletteram16[0x1000 | (tex_data & 0x3ff)];
+ 			int r = (color >> 0x0) & 0x1f;

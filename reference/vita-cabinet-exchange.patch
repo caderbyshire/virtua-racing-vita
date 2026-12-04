@@ -1,0 +1,422 @@
+--- a/src/host/lan_session.h
++++ b/src/host/lan_session.h
+@@ -124,6 +124,12 @@
+ 			lan_members(m_device.get(), members.data());
+ 		return {members.begin(), members.begin() + count};
+ 	}
++	// The racing roster is also polled while waiting for a peer's next tick.
++	std::span<const lan_member> game_members(std::array<lan_member, LAN_DEVICES> &storage) const
++	{
++		const int count = m_device ? lan_game_members(m_device.get(), storage.data()) : 0;
++		return std::span(storage).first(count);
++	}
+ 	void status(uint8_t value) { if (m_device) lan_set_status(m_device.get(), value); }
+ 	bool started(std::array<uint8_t, LAN_SETTINGS_MOST> &settings, size_t &size)
+ 	{
+@@ -133,11 +139,16 @@
+ 	{
+ 		if (m_device) lan_publish(m_device.get(), bytes.data(), bytes.size());
+ 	}
++	std::span<const uint8_t> block(int index, std::array<uint8_t, LAN_BLOCK_MOST> &storage) const
++	{
++		const size_t size = m_device ? lan_block(m_device.get(), index, storage.data()) : 0;
++		return std::span(storage).first(size);
++	}
+ 	std::vector<uint8_t> block(int index) const
+ 	{
+-		std::array<uint8_t, LAN_BLOCK_MOST> bytes{};
+-		const size_t size = m_device ? lan_block(m_device.get(), index, bytes.data()) : 0;
+-		return {bytes.begin(), bytes.begin() + size};
++		std::array<uint8_t, LAN_BLOCK_MOST> storage;
++		const auto bytes = block(index, storage);
++		return {bytes.begin(), bytes.end()};
+ 	}
+ private:
+ 	struct closer { void operator()(lan_device *device) const { lan_close(device); } };
+--- a/src/host/model1_lan.h
++++ b/src/host/model1_lan.h
+@@ -1,6 +1,6 @@
+ #pragma once
+ #include "lan_session.h"
+-#include "../machine/link_packet.h"
++#include "../machine/link_compact.h"
+ #include "../machine/model1.h"
+ #include <bit>
+ 
+@@ -9,7 +9,7 @@
+ {
+ public:
+ 	// Optional per-seat game data accompanies the cabinet's sequenced block.
+-	using race_data = std::array<uint8_t,24>;
++	using race_data = std::array<uint8_t,model1_link::race_data_size>;
+ 	void publish_race_data(const race_data &data) { if (active()) { m_send_extra = true; m_extra[m_player-1] = data; } }
+ 	const race_data &race_data_for(int seat) const { return m_extra.at(seat); }
+ 	bool connected(int seat) const { return seat >= 0 && seat < m_count && (m_active_mask & (1u << seat)) != 0; }
+@@ -31,7 +31,7 @@
+ 	}
+ 
+ 	bool begin(lan_session &session, uint32_t generation,
+-		std::function<m1comm::memory(m1comm::memory)> retire_peer = {}, int max_players = 4, unsigned max_lead = 0)
++		std::function<m1comm::memory(m1comm::memory)> retire_peer = {}, int max_players = 4, unsigned max_lead = 0, bool offer_compact = false)
+ 	{
+ 		const auto members = session.members(true);
+ 		if (max_players < 2 || unsigned(max_players) > m1comm::max_cabinets || members.size() < 2 || members.size() > size_t(max_players) ||
+@@ -44,6 +44,7 @@
+ 		m_peers.resize(m_count);
+ 		m_snapshots.resize(m_count);
+ 		m_max_lead = max_lead;
++		m_offer_compact = offer_compact;
+ 		for (int i = 0; i < m_count; i++) {
+ 			m_ids[i] = members[i].id;
+ 			if (members[i].own) m_player = i + 1;
+@@ -66,9 +67,11 @@
+ 	bool update(lan_session &session, uint64_t now, model1 &machine)
+ 	{
+ 		if (!active()) return true;
++		if (m_offer_compact) session.status(model1_link::compact_status);
+ 		auto *board = machine.link();
+ 		if (board && board->ticks()) m_running = true;
+-		const auto members = session.members(true);
++		std::array<lan_member, LAN_DEVICES> roster;
++		const auto members = session.game_members(roster);
+ 		if (!host() && members.empty() && session.role()==LAN_OFF)
+ 			return session.fail("The host disconnected. The linked game has ended.");
+ 		if (int(members.size()) != m_count || session.interrupted())
+@@ -79,7 +82,10 @@
+ 		if (!m_received) { m_last_packet.fill(now); m_last_progress.fill(now); m_received = true; }
+ 		for (int i = 0; i < m_count; i++) {
+ 			if (i == m_player - 1 || !(m_active_mask & (1u << i))) continue;
+-			const auto bytes = session.block(i);
++			std::array<uint8_t, LAN_BLOCK_MOST> storage;
++			const auto wire = session.block(i, storage);
++			model1_link::full_message decoded;
++			const auto bytes = model1_link::unpack_message(wire, decoded);
+ 			const bool had_packet = m_peers[i].available();
+ 			const uint32_t previous_frame = m_peers[i].frame();
+ 			const bool has_extra = bytes.size() == model1_link::PACKET_SIZE + race_data{}.size();
+@@ -135,12 +141,19 @@
+ 				fprintf(stderr, "LAN: cabinet %d board ready (role=%d)\n", m_player, role());
+ 			const auto packet = model1_link::encode(board->snapshot(), m_generation, m_sequence++,
+ 				m_pause_step, m_pause_epoch, uint8_t(m_player), m_active_mask, uint32_t(board->ticks()));
++			model1_link::full_message with_scores;
++			std::span<const uint8_t> data = packet;
+ 			if (m_send_extra) {
+-				std::array<uint8_t, packet.size()+race_data{}.size()> message;
+-				std::copy(packet.begin(),packet.end(),message.begin());
+-				std::copy(m_extra[m_player-1].begin(),m_extra[m_player-1].end(),message.begin()+packet.size());
+-				session.publish(message);
+-			} else session.publish(packet);
++				std::copy(packet.begin(), packet.end(), with_scores.begin());
++				std::copy(m_extra[m_player-1].begin(), m_extra[m_player-1].end(), with_scores.begin()+packet.size());
++				data = with_scores;
++			}
++			// Old cabinets advertise only the lobby status values 0 or 1.
++			// Wait for the entire frozen roster before switching representation.
++			const bool compact = m_offer_compact && std::all_of(members.begin(), members.end(),
++				[](const auto &member) { return member.status == model1_link::compact_status; });
++			model1_link::compact_buffer encoded;
++			session.publish(compact ? model1_link::pack_message(data, encoded) : data);
+ 			m_next_publish = now + 16;
+ 			m_published_frame = board->ticks();
+ 		} else if (now >= m_next_publish) {
+@@ -170,14 +183,14 @@
+ 		auto *board = machine.link();
+ 		if (!board || !board->ready() || board->snapshot()[1] != role()) return;
+ 		for (int i = 0; i < m_count; i++) {
+-			if (i == m_player - 1) m_snapshots[i] = board->snapshot();
++			if (i == m_player - 1) m1comm::copy_transmit(board->snapshot(), m_snapshots[i]);
+ 			else if (!(m_active_mask & (1u << i))) {
+ 				if (!m_retire_peer)
+ 					throw std::logic_error("LAN session cannot retire a cabinet without a game policy");
+ 				m_snapshots[i] = m_retire_peer(m_peers[i].memory());
+ 			} else {
+ 				if (!m_peers[i].available()) return;
+-				m_snapshots[i] = m_peers[i].memory();
++				m1comm::copy_transmit(m_peers[i].memory(), m_snapshots[i]);
+ 			}
+ 		}
+ 		board->tick_group(unsigned(m_player), m_snapshots);
+@@ -210,7 +223,7 @@
+ 	}
+ 	int m_player = 0, m_count = 0;
+ 	unsigned m_max_lead = 0;
+-	bool m_send_extra = false;
++	bool m_send_extra = false, m_offer_compact = false;
+ 	std::array<race_data,m1comm::max_cabinets> m_extra{};
+ 	uint32_t m_generation = 0, m_sequence = 0;
+ 	std::array<uint32_t, m1comm::max_cabinets> m_ids{};
+--- a/src/machine/m1comm.h
++++ b/src/machine/m1comm.h
+@@ -16,7 +16,8 @@
+ public:
+ 	using memory = std::array<uint8_t, 0x1000>;
+ 	static constexpr unsigned max_cabinets = 8;
+-	static_assert(0x10 + (1 + max_cabinets) * 0x1c4 <= std::tuple_size_v<memory>);
++	static constexpr unsigned block_start = 0x10, block_size = 0x1c4;
++	static_assert(block_start + (1 + max_cabinets) * block_size <= std::tuple_size_v<memory>);
+ 	using exchange = std::function<bool(const memory &, memory &)>;
+ 
+ 	explicit m1comm(exchange transfer) : m_transfer(std::move(transfer)) {}
+@@ -35,6 +36,12 @@
+ 	uint64_t ticks() const { return m_ticks; }
+ 	bool ready() const { return m_cn && !m_failed && m_shared[1] <= 2; }
+ 	const memory &snapshot() const { return m_shared; }
++
++	// The remaining shared RAM contains received blocks and is private to each cabinet.
++	static void copy_transmit(const memory &source, memory &destination)
++	{
++		std::copy_n(source.begin(), block_start + block_size, destination.begin());
++	}
+ 
+ 	// Mode 0 observes the same pre-exchange snapshots as the racers, but never
+ 	// publishes its local block or contributes to the racer count.
+@@ -135,8 +142,8 @@
+ private:
+ 	void receive_block(const memory &source, unsigned id)
+ 	{
+-		constexpr unsigned start = 0x10, size = 0x1c4;
+-		if (source[4]) std::copy_n(source.begin() + start, size, m_shared.begin() + start + id * size);
++		if (source[4]) std::copy_n(source.begin() + block_start, block_size,
++			m_shared.begin() + block_start + id * block_size);
+ 	}
+ 
+ 	exchange m_transfer;
+--- /dev/null
++++ b/src/machine/link_compact.h
+@@ -0,0 +1,69 @@
++#pragma once
++#include "link_packet.h"
++
++// Each M1LZ datagram carries a complete M1LB update. A bit per payload byte
++// omits zeros without referring to any preceding packet. Race records can
++// therefore be delivered after loss, duplication or reordering.
++namespace model1_link {
++constexpr uint8_t compact_status = 0xa6;
++constexpr size_t header_size = 28, race_data_size = 24;
++constexpr size_t max_message_size = PACKET_SIZE + race_data_size;
++using full_message = std::array<uint8_t, max_message_size>;
++using compact_buffer = std::array<uint8_t, max_message_size + (max_message_size-header_size+7)/8>;
++using bytes_view = std::span<const uint8_t>;
++
++inline bool is_compact(bytes_view data)
++{
++	return data.size() >= 4 && std::equal(data.begin(), data.begin()+4, "M1LZ");
++}
++
++inline bytes_view pack_message(bytes_view raw, compact_buffer &out)
++{
++	if ((raw.size() != PACKET_SIZE && raw.size() != max_message_size) || raw[23])
++		return raw;
++	std::copy_n(raw.begin(), header_size, out.begin());
++	out[3] = 'Z';
++	out[23] = raw.size() != PACKET_SIZE;
++	const size_t masks = (raw.size()-header_size+7)/8;
++	size_t write = header_size+masks;
++	for (size_t group = 0; group < masks; ++group) {
++		uint8_t mask = 0;
++		const size_t first = header_size+group*8;
++		const size_t length = std::min(size_t(8),raw.size()-first);
++		for (size_t i = 0; i < length; ++i) {
++			const uint8_t value = raw[first+i];
++			if (value) { mask |= uint8_t(1u<<i); out[write++] = value; }
++		}
++		out[header_size+group] = mask;
++	}
++	return write < raw.size() ? bytes_view(out).first(write) : raw;
++}
++
++inline bytes_view unpack_message(bytes_view data, full_message &out)
++{
++	if (!is_compact(data)) return data;
++	if (data.size() < header_size || data[23] > 1) return {};
++	const size_t size = data[23] ? out.size() : PACKET_SIZE;
++	const size_t masks = (size-header_size+7)/8;
++	size_t read = header_size+masks;
++	if (read > data.size() || data.size() >= size) return {};
++	std::copy_n(data.begin(), header_size, out.begin());
++	out[3] = 'B';
++	out[23] = 0;
++	for (size_t group = 0; group < masks; ++group) {
++		const unsigned mask = data[header_size+group];
++		const size_t first = header_size+group*8;
++		const size_t length = std::min(size_t(8),size-first);
++		if (mask >> length) return {};
++		for (size_t i = 0; i < length; ++i) {
++			uint8_t value = 0;
++			if (mask & (1u<<i)) {
++				if (read == data.size()) return {};
++				value = data[read++];
++			}
++			out[first+i] = value;
++		}
++	}
++	return read == data.size() ? bytes_view(out).first(size) : bytes_view{};
++}
++}
+--- a/third_party/arcade-lan/src/lan.c
++++ b/third_party/arcade-lan/src/lan.c
+@@ -769,19 +769,25 @@
+ /* ---- the linked game (LAN_LINK) ---- */
+ 
+ /* A block to a device of the game (none: the START answered) */
++static bool make_block(lan_device *device, writer *out, const uint8_t *block, size_t size)
++{
++	put_header(device, out, PACKET_BLOCK);
++	put8(out, device->serial);
++	put8(out, device->status);
++	put16(out, (uint32_t)size);
++	if (size > sizeof(out->bytes) - out->size)
++		return false;
++	if (size)
++		memcpy(out->bytes + out->size, block, size);
++	out->size += size;
++	return true;
++}
++
+ static void send_block(lan_device *device, const link_member *to, const uint8_t *block, size_t size)
+ {
+ 	writer out;
+-
+-	if (!to->address.ip)
+-		return;
+-	put_header(device, &out, PACKET_BLOCK);
+-	put8(&out, device->serial);
+-	put8(&out, device->status);
+-	put16(&out, (uint32_t)size);
+-	for (size_t at = 0; at < size; at++)
+-		put8(&out, block[at]);
+-	send_datagram(device, to->address, &out);
++	if (to->address.ip && make_block(device, &out, block, size))
++		send_datagram(device, to->address, &out);
+ }
+ 
+ /* The game linked: its devices the START's ('ids' and their 'players', in its order), their names, where they are
+@@ -1185,19 +1191,16 @@
+ /* LAN_LINK: a device's block, or its answer to the START (none), straight from it: kept as its newest */
+ static bool heard_block(lan_device *device, reader *in, uint32_t sender, lan_address from)
+ {
+-	uint8_t block[LAN_BLOCK_MOST];
+ 	const uint8_t serial = (uint8_t)get8(in);
+ 	const uint8_t status = (uint8_t)get8(in);
+ 	const size_t size = get16(in);
+ 	const int index = member_index(device, sender);
+ 	link_member *who;
+ 
+-	if (size > LAN_BLOCK_MOST || size != in->size - in->at)
++	if (in->short_of || size > LAN_BLOCK_MOST || size != in->size - in->at)
+ 		return false;
+-	for (size_t at = 0; at < size; at++)
+-		block[at] = (uint8_t)get8(in);
+ 	who = link_member_of(device, sender);
+-	if (in->short_of || device->role != LAN_PLAYING || serial != device->serial || !who || who->gone)
++	if (device->role != LAN_PLAYING || serial != device->serial || !who || who->gone)
+ 		return false;
+ 	if (who->direct && (who->address.ip != from.ip || who->address.port != from.port)
+ 		&& (who->address.port != from.port || from.ip >> 24 != 127u))
+@@ -1211,7 +1214,7 @@
+ 		device->members[index].status = status;
+ 	if (size > 0)
+ 	{
+-		memcpy(who->block, block, size);
++		memcpy(who->block, in->bytes + in->at, size);
+ 		who->block_size = size;
+ 	}
+ 	return true;
+@@ -1896,9 +1899,15 @@
+ 		send_block(device, &device->game[0], own->block, size);
+ 		return;
+ 	}
++	writer out;
++	if (!make_block(device, &out, own->block, size))
++		return;
+ 	for (int index = 0; index < device->game_count; index++)
+-		if (device->game[index].id != device->id && !device->game[index].gone)
+-			send_block(device, &device->game[index], own->block, size);
++	{
++		const link_member *peer = &device->game[index];
++		if (peer->id != device->id && !peer->gone && peer->address.ip)
++			send_datagram(device, peer->address, &out);
++	}
+ }
+ 
+ size_t lan_block(const lan_device *device, int index, void *block)
+--- a/tests/games/vr/lan_test.cpp
++++ b/tests/games/vr/lan_test.cpp
+@@ -72,6 +72,34 @@
+ 	puts("LAN codec: 490 bytes, record/status roundtrip, versions, identities, generations and ordering passed");
+ }
+ 
++static void compact_codec()
++{
++	using namespace model1_link;
++	std::mt19937 random(7183);
++	compact_buffer encoded;
++	full_message raw{}, decoded;
++	for (const size_t size : {PACKET_SIZE, raw.size()}) {
++		for (const unsigned density : {0u, 1u, 35u, 80u, 100u}) {
++			for (unsigned run = 0; run < 24; ++run) {
++				std::copy_n("M1LB", 4, raw.begin());
++				for (size_t i = 4; i < size; ++i)
++					raw[i] = random()%100 < density ? uint8_t(1+random()%255) : 0;
++				raw[23] = 0;
++				const auto original = bytes_view(raw).first(size);
++				const auto wire = pack_message(original, encoded);
++				const auto restored = unpack_message(wire, decoded);
++				assert(std::equal(restored.begin(), restored.end(), original.begin(), original.end()));
++				if (!density) {
++					assert(is_compact(wire) && wire.size() < size/4);
++					assert(unpack_message(wire.first(wire.size()-1), decoded).empty());
++				}
++				if (density == 100) assert(wire.data() == original.data());
++			}
++		}
++	}
++	puts("LAN compact codec: both block sizes and sparse through dense payloads reproduced byte for byte");
++}
++
+ static void network_board()
+ {
+ 	const lan_config config{{'T', 'V', 'R', 'B'}, 1, 29876, 0, 0, 0, LAN_LINK, 0, 2};
+@@ -176,7 +204,7 @@
+ 	puts("LAN board adapter: stable IDs, compact record delivery, stale-session timeout and teardown passed");
+ }
+ 
+-static void network_group(int count, bool retirement = true, bool guest_without_policy = false)
++static void network_group(int count, bool retirement = true, bool guest_without_policy = false, bool mixed = false)
+ {
+ 	const lan_config config{{'T', 'V', 'R', 'G'}, 3, 29878, 0, 0, 0, LAN_LINK, 0, count, count == 8};
+ 	std::vector<std::unique_ptr<lan_session>> sessions(count + 1);
+@@ -223,7 +251,7 @@
+ 			snapshot[0x10 + 0x50] = 0xd7;
+ 			return snapshot;
+ 		};
+-		assert(sessions[i]->role() == LAN_PLAYING && adapters[i].begin(*sessions[i], 81, policy, count));
++		assert(sessions[i]->role() == LAN_PLAYING && adapters[i].begin(*sessions[i], 81, policy, count, 0, !mixed || i != count-1));
+ 		assert(adapters[i].player() == i + 1 && adapters[i].role() == (i ? 2 : 1));
+ 		model1::regions regions;
+ 		regions.title = game::id{"vr"};
+@@ -259,6 +287,11 @@
+ 			}
+ 	};
+ 	for (int n = 0; n < 60; n++) poll();
++	for (int i = 0; i < count; ++i)
++		for (int peer = 0; peer < count; ++peer) if (peer != i) {
++			const auto wire = sessions[i]->block(peer);
++			assert(!wire.empty() && model1_link::is_compact(wire) == !mixed);
++		}
+     if (count == 8) {
+         // Drive the production results recorder through the same RAM and UDP adapters
+         // as a real race. Mix finishers and timeouts, then improve the winner's record.
+@@ -576,10 +609,12 @@
+ 	if (argc == 3 && !strcmp(argv[1], "--eight-rom-reference"))
+ 		return asynchronous(argv[2], false, false, 8, false, false, 1);
+ 	codec();
++	compact_codec();
+ 	retirement_policy();
+ 	network_board();
+ 	network_group(3);
+ 	network_group(4);
++	network_group(3, true, false, true);
+ 	network_group(8);
+ 	network_group(3, false);
+ 	network_group(3, true, true);

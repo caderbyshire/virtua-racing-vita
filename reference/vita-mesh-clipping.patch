@@ -1,0 +1,164 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -446,6 +446,7 @@
+ 		float fx = 0, fy = 0;   // s before truncation, for the crack-free filler above 1x
+ 		bool passes_eye = false;      // (smooth motion, separate parts) crosses the eye's plane near the eye between the lists blended
+ 		bool mesh_projected = false;  // valid for this indexed object and view
++		uint8_t mesh_clip = 0xff;     // four view-plane bits, 0xff until classified
+ 		float eye_move = 0;           // (the same) how far it moves between those lists
+ 	};
+ 
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -1081,7 +1081,7 @@
+ void model1::fclip_push_quad(int level, quad_t& q, unsigned out)
+ {
+ 	view_t *view = m_view.get();
+-	if (!out) out = fclip_classify(level, q);
++	if (!out && level < 4) out = fclip_classify(level, q);
+ 	if (level == 4)
+ 	{
+ 		require_geometry_space(0, 1);
+@@ -1756,15 +1756,20 @@
+ 	// object can share the original point and its exact screen projection.
+ 	std::array<point_t *, 32> positions;
+ 	old_p0->mesh_projected = old_p1->mesh_projected = false;
++	old_p0->mesh_clip = old_p1->mesh_clip = 0xff;
+ 	struct lighting { int value, from, to; };
+ 	std::array<lighting, 32> shades;
+ 	uint32_t shade_valid = 0;
+-	auto place = [&](point_t *p, unsigned vertex, unsigned distance) {
++	auto place = [&](const float *coords, unsigned vertex, unsigned distance) {
++		point_t *p;
+ 		if (distance && distance <= vertex) {
+ 			p = positions[(vertex - distance) & 31];
+ 		} else {
++			p = m_pointpt++;
++			p->x = coords[0]; p->y = coords[1]; p->z = coords[2];
+ 			transform_uncached(p);
+ 			p->mesh_projected = false;
++			p->mesh_clip = 0xff;
+ 		}
+ 		positions[vertex & 31] = p;
+ 		return p;
+@@ -1827,21 +1832,9 @@
+ 		int lightmode = ((flags >> 17) & 15) | ((flags & 0x00400000) ? 0x80 : 0);
+ 
+ 		require_geometry_space(2, 0);
+-		point_t *p0 = m_pointpt++;
+-		point_t *p1 = m_pointpt++;
+-
++		point_t *p0, *p1;
+ 		glm::vec3 vn(poly_data[poly_adr + 1], poly_data[poly_adr + 2], poly_data[poly_adr + 3]);
+-		p0->x = poly_data[poly_adr + 4];
+-		p0->y = poly_data[poly_adr + 5];
+-		p0->z = poly_data[poly_adr + 6];
+-		p1->x = poly_data[poly_adr + 7];
+-		p1->y = poly_data[poly_adr + 8];
+-		p1->z = poly_data[poly_adr + 9];
+ 		if (effect.normal) effect.normal(vn.x, vn.y, vn.z);
+-		if (effect.point) {
+-			effect.point(p0->x, p0->y, p0->z);
+-			effect.point(p1->x, p1->y, p1->z);
+-		}
+ 		const glm::vec3 vn_model = vn;
+ 		if (effect.lightmode >= 0) lightmode = effect.lightmode;
+ 
+@@ -1853,15 +1846,23 @@
+ 			const unsigned cursor = ref_start + i;
+ 			refs = mesh_refs[mesh_pages[cursor >> 7] * 128 + (cursor & 127)];
+ 			shade_valid &= ~(1u << (i & 31));
+-			p0 = place(p0, 2*i, refs & 31);
++			p0 = place(poly_data + poly_adr + 4, 2*i, refs & 31);
+ 			if (type == 2) {
+ 				p1 = positions[(2*i+1) & 31] = p0;
+ 			} else {
+-				p1 = place(p1, 2*i+1, (refs >> 5) & 31);
++				p1 = place(poly_data + poly_adr + 7, 2*i+1, (refs >> 5) & 31);
+ 			}
+ 		} else
+ #endif
+ 		{
++			p0 = m_pointpt++;
++			p1 = m_pointpt++;
++			p0->x = poly_data[poly_adr + 4]; p0->y = poly_data[poly_adr + 5]; p0->z = poly_data[poly_adr + 6];
++			p1->x = poly_data[poly_adr + 7]; p1->y = poly_data[poly_adr + 8]; p1->z = poly_data[poly_adr + 9];
++			if (effect.point) {
++				effect.point(p0->x, p0->y, p0->z);
++				effect.point(p1->x, p1->y, p1->z);
++			}
+ 			transform(p0);
+ 
+ 			if (type == 2) {
+@@ -1928,9 +1929,29 @@
+ 				glm::distance(glm::vec3(cquad.p[1]->x, cquad.p[1]->y, cquad.p[1]->z), glm::vec3(cquad.p[3]->x, cquad.p[3]->y, cquad.p[3]->z))) < move)
+ 				goto next;
+ 		}
++		// Preserve the sort-depth update above even when no pixels can survive clipping.
++		if (clipped_object) goto next;
++#ifdef VR_NATIVE_MESH
++		if (indexed) {
++			const auto clip_code = [&](point_t *p) -> unsigned {
++				if (p->mesh_clip == 0xff) {
++					view_t *view = m_view.get();
++					p->mesh_clip = unsigned(fclip_isc_bottom(view, p)) | (unsigned(fclip_isc_top(view, p)) << 1) |
++						(unsigned(fclip_isc_left(view, p)) << 2) | (unsigned(fclip_isc_right(view, p)) << 3);
++				}
++				return p->mesh_clip;
++			};
++			const unsigned a = clip_code(old_p1), b = clip_code(old_p0), c = clip_code(p0), d = clip_code(p1);
++			if (bounds && (a & b & c & d)) goto next;
++			const unsigned planes = a | b | c | d;
++			if (planes) {
++				clip_level = std::countr_zero(planes);
++				clip_out = ((a >> clip_level) & 1) | (((b >> clip_level) & 1) << 1) |
++					(((c >> clip_level) & 1) << 2) | (((d >> clip_level) & 1) << 3);
++			} else clip_level = 4;
++		} else
++#endif
+ 		if (bounds) {
+-			// Preserve the sort-depth update above even when no pixels can survive clipping.
+-			if (clipped_object) goto next;
+ 			unsigned clipped = 15;
+ 			unsigned crossing = 0;
+ 			for (const point_t *p : cquad.p) {
+@@ -1966,7 +1987,7 @@
+ 			int lumval = 255, lum_from = -1, lum_to = -1;
+ 			if (!(tex_data & 0x400)) {
+ 				if (early_face_rejection && !colours && !open && !effect.colour) {
+-					clip_out = fclip_classify(clip_level, cquad);
++					if (!clip_out && clip_level < 4) clip_out = fclip_classify(clip_level, cquad);
+ 					if (clip_out == 15) goto next;
+ 				}
+ #ifdef VR_NATIVE_MESH
+@@ -2036,13 +2057,24 @@
+ 				return uint32_t(pal5bit(rr) << 16) | (pal5bit(gg) << 8) | (pal5bit(bb) << 0);
+ 			};
+ 			if (lum_from >= 0) {
+-				const uint32_t c0 = colour_of(lum_from), c1 = colour_of(lum_to);
+-				uint32_t c = 0;
+-				for (int sh = 0; sh <= 16; sh += 8) {
+-					const float v0 = float((c0 >> sh) & 0xff), v1 = float((c1 >> sh) & 0xff);
+-					c |= uint32_t(std::lround(v0 + (v1 - v0) * m_alpha)) << sh;
++				const uint32_t c0 = colour_of(lum_from);
++				if ((lum_from >> 2) == (lum_to >> 2) || m_alpha == 0) {
++					cquad.col = c0;
++				} else {
++					const uint32_t c1 = colour_of(lum_to);
++					if (c0 == c1) cquad.col = c0;
++					else if (m_alpha == 0.5f) {
++						// Per-channel rounded average, identical to lround at the midpoint.
++						cquad.col = (c0 | c1) - (((c0 ^ c1) & 0xfefefe) >> 1);
++					} else {
++						uint32_t c = 0;
++						for (int sh = 0; sh <= 16; sh += 8) {
++							const float v0 = float((c0 >> sh) & 0xff), v1 = float((c1 >> sh) & 0xff);
++							c |= uint32_t(std::lround(v0 + (v1 - v0) * m_alpha)) << sh;
++						}
++						cquad.col = c;
++					}
+ 				}
+-				cquad.col = c;
+ 			} else
+ 				cquad.col = colour_of(lumval);
+ 			if (colours) {

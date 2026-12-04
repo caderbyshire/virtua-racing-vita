@@ -1,0 +1,100 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -737,6 +737,9 @@
+ #if defined(__vita__) || defined(VR_VITA_BACKGROUND)
+ 	VitaBackdrop m_backdrop;
+ 	bool m_backdrop_pending = false;
++#if defined(__vita__) || defined(VR_VITA_RASTER_BANDS)
++	std::array<std::vector<const quad_t *>, 2> m_cabinet_bands;
++#endif
+ 	void finish_vita_backdrop();
+ #endif
+ 	uint64_t m_walk_ns = 0;          // the last picture's walk of the 3D below the HUD
+@@ -1207,6 +1210,9 @@
+ 		float lx1 = 0, lx2 = 0, ly1 = 0, ly2 = 0;             // the clip as the game set it
+ 		float scale = 1;                                      // render pixels per arcade pixel
+ 		bool hd_raster = false;
++#if defined(__vita__) || defined(VR_VITA_RASTER_BANDS)
++		int raster_first = 0, raster_after = INT32_MAX;
++#endif
+ 		float ext = 0;                                        // widescreen: extra arcade pixels each side
+ 		float zoomx = 0, zoomy = 0, viewx = 0, viewy = 0;
+ 		float a_bottom = 0, a_top = 0, a_left = 0, a_right = 0;
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -336,10 +336,19 @@
+ 	if (bitmap.width() && y1<y2 && (!(color & MOIRE) || !s_moire_blend)) {
+ 		const bool checker=(color & MOIRE)!=0;
+ 		const VitaRasterInk ink(checker ? uint32_t(color)&0xffffff : uint32_t(color));
+-		if (checker)
+-			ink.slope<true>(&bitmap.pix(y1),bitmap.width(),y1,y2,x1,x2,sl1,sl2,view->x1,view->x2);
+-		else
+-			ink.slope<false>(&bitmap.pix(y1),bitmap.width(),y1,y2,x1,x2,sl1,sl2,view->x1,view->x2);
++#if defined(__vita__) || defined(VR_VITA_RASTER_BANDS)
++		const int first=std::max(y1,view->raster_first), after=std::min(y2,view->raster_after);
++#else
++		const int first=y1, after=y2;
++#endif
++		if (first<after) {
++			const uint32_t offset=uint32_t(first-y1);
++			const uint32_t left=uint32_t(x1)+offset*uint32_t(sl1), right=uint32_t(x2)+offset*uint32_t(sl2);
++			if (checker)
++				ink.slope<true>(&bitmap.pix(first),bitmap.width(),first,after,left,right,sl1,sl2,view->x1,view->x2);
++			else
++				ink.slope<false>(&bitmap.pix(first),bitmap.width(),first,after,left,right,sl1,sl2,view->x1,view->x2);
++		}
+ 		const uint32_t rows=uint32_t(y2-y1);
+ 		*nx1=std::bit_cast<int32_t>(uint32_t(x1)+rows*uint32_t(sl1));
+ 		*nx2=std::bit_cast<int32_t>(uint32_t(x2)+rows*uint32_t(sl2));
+@@ -390,6 +399,9 @@
+ 	int xx1 = x1>>FRAC_SHIFT;
+ 	int xx2 = x2>>FRAC_SHIFT;
+ 
++#if defined(__vita__) || defined(VR_VITA_RASTER_BANDS)
++	if (y < view->raster_first || y >= view->raster_after) return;
++#endif
+ 	if(y > view->y2 || y < view->y1)
+ 		return;
+ 
+@@ -913,6 +925,41 @@
+ 	// Above 1x: the rows in bands, a thread each, every band drawing all the polygons in order
+ 	// within its rows: the same picture, several times faster. (Picking prints, so stays serial.)
+ 	static const bool serial = getenv("M1_SERIAL_POLYS") != nullptr;   // testing: the one-thread path
++#if defined(__vita__) || defined(VR_VITA_RASTER_BANDS)
++	// The cabinet viewport determines the last span and the wireframe endpoints.
++	// Split only the pixel writes. Each lane visits its polygons in original order.
++	if (!s_hd_raster && !s_moire_blend && !picking && !serial && !m_gameplay.wireframe &&
++		!m_backdrop_pending && bitmap.width()==496 && count>=96 && view->y2-view->y1>=96) {
++		const int split=view->y1+(view->y2-view->y1+1)*5/8;
++		for (auto &list : m_cabinet_bands) list.clear();
++		for (int i=0;i<count;++i) {
++			const quad_t *q=m_quadind[i];
++			const int a=q->p[0]->s.y,b=q->p[1]->s.y,c=q->p[2]->s.y,d=q->p[3]->s.y;
++			if (std::min({a,b,c,d})<split) m_cabinet_bands[0].push_back(q);
++			if (std::max({a,b,c,d})>=split) m_cabinet_bands[1].push_back(q);
++		}
++		if (!m_cabinet_bands[0].empty() && !m_cabinet_bands[1].empty()) {
++			auto paint=[&](unsigned lane, view_t &v) {
++				t_band_y1=v.raster_first;
++				t_band_y2=v.raster_after-1;
++				for (const quad_t *q : m_cabinet_bands[lane]) fill_quad(bitmap,&v,*q);
++				t_band_y1=-(1<<30);
++				t_band_y2=1<<30;
++			};
++			view_t lower=*view;
++			lower.raster_first=split;
++			auto paint_lower=[&] { paint(1,lower); };
++			if (m_backdrop.start(paint_lower)) {
++				const int saved=view->raster_after;
++				view->raster_after=split;
++				paint(0,*view);
++				view->raster_after=saved;
++				m_backdrop.wait();
++				return;
++			}
++		}
++	}
++#endif
+ 	if (s_hd_raster && !picking && !serial && count > 0 && view->y2 >= view->y1) {
+ 		const rectangle full(view->x1, view->x2, view->y1, view->y2);
+ 		const view_t vbase = *view;

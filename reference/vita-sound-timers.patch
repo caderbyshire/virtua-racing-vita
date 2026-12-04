@@ -1,0 +1,36 @@
+--- a/src/machine/m1audio.cpp
++++ b/src/machine/m1audio.cpp
+@@ -35,11 +35,17 @@
+ 	void ymfm_set_timer(uint32_t tnum, int32_t clocks) override { timer[tnum] = clocks; }
+ 	void advance(int64_t clocks)
+ 	{
+-		for (int t = 0; t < 2; t++)
+-			if (timer[t] >= 0 && (timer[t] -= clocks) < 0) {
++		for (int t = 0; t < 2; ++t) {
++			if (timer[t] < 0) continue;
++			int64_t remaining = clocks;
++			// Expiry reloads this timer. Charge the rest of this sample to the new period.
++			while (timer[t] >= 0 && timer[t] <= remaining) {
++				remaining -= timer[t];
+ 				timer[t] = -1;
+ 				m_engine->engine_timer_expired(t);
+ 			}
++			if (timer[t] >= 0) timer[t] -= remaining;
++		}
+ 	}
+ };
+ 
+--- a/src/machine/m1audio.h
++++ b/src/machine/m1audio.h
+@@ -30,7 +30,10 @@
+ 	dsbz80 *dsb() { return m_dsb.get(); }
+ 
+ 	// Serial link, one byte at a time (the main board's i8251 paces it).
+-	void rx_byte(uint8_t b) { m_rx.push_back(b); }
++	void rx_byte(uint8_t b) {
++		// The i8251 ignores serial input until the sound program enables its receiver.
++		if (m_uart_cmd & 0x04) m_rx.push_back(b);
++	}
+ 	bool tx_pending() const { return !m_tx.empty(); }
+ 	uint8_t tx_byte() { uint8_t b = m_tx.front(); m_tx.pop_front(); return b; }
+ 

@@ -1,0 +1,31 @@
+--- a/third_party/arcade-lan/src/lan.c
++++ b/third_party/arcade-lan/src/lan.c
+@@ -642,6 +642,10 @@
+ 	put_name(&out, device->name);
+ 	put8(&out, (uint32_t)device->players);
+ 	put8(&out, device->status);
++    /* A capable cabinet may take grid seat one behind a seatless transport host. */
++    if (device->config.via_host && linked(device)) {
++        put8(&out, 'R'); put8(&out, 'R'); put8(&out, 1);
++    }
+ 	send_datagram(device, device->host_address, &out);
+ }
+ 
+@@ -1317,7 +1321,7 @@
+ 			if (from_it && (from.ip != device->host_address.ip || from.port != device->host_address.port))
+ 				device->host_address = device->members[0].address = from;
+ 		}
+-		else
++		else if (!device->config.via_host || sender != device->room)
+ 		{
+ 			if (kind == PACKET_BLOCK)
+ 				heard_block(device, &in, sender, from);
+@@ -1566,7 +1570,7 @@
+ bool lan_hosting(const lan_device *device)
+ {
+ 	return device && (device->role == LAN_IN_ROOM || device->role == LAN_PLAYING) && device->member_count > 0
+-		&& device->members[0].id == device->id;
++		&& (device->config.via_host ? device->room : device->members[0].id) == device->id;
+ }
+ 
+ const char *lan_problem(lan_device *device)

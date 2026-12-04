@@ -1,0 +1,58 @@
+diff --git i/src/games/vr/gameplay.cpp w/src/games/vr/gameplay.cpp
+index 6914286..a11bcd8 100644
+--- i/src/games/vr/gameplay.cpp
++++ w/src/games/vr/gameplay.cpp
+@@ -442,6 +442,53 @@ gameplay_callbacks create_gameplay(model1 &machine)
+ 		}
+ 		return true;
+ 	};
++	// Optional local championship recorder. Arm only after this player's grid
++	// and racing phases so attract races and menu exits cannot count as attempts.
++	if (const char *path = std::getenv("VR_CUP_RESULT"); path && *path) {
++		struct capture {
++			bool grid=false, racing=false, invalid=false, written=false;
++			std::string result;
++		};
++		auto run = std::make_shared<capture>();
++		const std::string file(path);
++		const char *selection = std::getenv("VR_CUP_ROM_COURSE");
++		const int requested = selection && std::strlen(selection)==1 &&
++			*selection>='0' && *selection<='2' ? *selection-'0' : -1;
++		callbacks.reset = [reset=callbacks.reset,run] {
++			reset();
++			run->grid=run->racing=run->invalid=false;
++		};
++		callbacks.frame_end = [frame_end=callbacks.frame_end, &machine,run,file,requested] {
++			frame_end();
++			if (run->written || requested<0) return;
++			if (run->result.empty()) {
++				const int phase=machine.read8(0x501138);
++				const int course=machine.read8(0x501934);
++				if (phase==0x12 && !run->racing) run->grid=course==requested;
++				if (phase<0x10) { run->grid=run->racing=run->invalid=false; return; }
++				if (!run->grid) return;
++				if (machine.cheats() || (machine.link() && machine.link()->ready() && machine.link()->read(3)>1))
++					run->invalid=true;
++				if (phase==0x14) run->racing=true;
++				if (!run->racing || course!=requested || run->invalid ||
++				    (phase!=0x19 && phase!=0x1c)) return;
++				const uint32_t ticks=phase==0x19 ? machine.read32(0x501168) : 0;
++				if (phase==0x19 && !ticks) return;
++				const int difficulty=machine_setting_value(machine,machine_setting::difficulty);
++				const int type=machine_setting_value(machine,machine_setting::race_type);
++				if (difficulty<0 || type<0) return;
++				run->result="VR1 "+std::to_string(course)+" "+std::to_string(type)+" "+
++					std::to_string(difficulty)+" "+std::to_string(ticks)+"\n";
++			}
++			const std::string tmp=file+".part";
++			if (FILE *f=std::fopen(tmp.c_str(),"w")) {
++				const bool saved=std::fputs(run->result.c_str(),f)>=0;
++				const bool closed=std::fclose(f)==0;
++				if (saved && closed && std::rename(tmp.c_str(),file.c_str())==0)
++					run->written=true;
++			}
++		};
++	}
+ 	return callbacks;
+ }
+ 

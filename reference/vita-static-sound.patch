@@ -1,0 +1,128 @@
+--- a/third_party/musashi/m68kcpu.c
++++ b/third_party/musashi/m68kcpu.c
+@@ -41,9 +41,13 @@
+ extern void m68040_fpu_op0(void);
+ extern void m68040_fpu_op1(void);
+ extern void m68881_mmu_ops(void);
++#ifdef VR_STATIC_SOUND_ONLY
++extern const unsigned char vr_sound_costs[0x10000];
++#else
+ extern unsigned char m68ki_cycles[][0x10000];
+ extern void (*m68ki_instruction_jump_table[0x10000])(void); /* opcode handler jump table */
+ extern void m68ki_build_opcode_table(void);
++#endif
+ 
+ #include "m68kops.h"
+ #include "m68kcpu.h"
+@@ -797,7 +801,11 @@
+ 			CPU_TYPE         = CPU_TYPE_000;
+ 			CPU_ADDRESS_MASK = 0x00ffffff;
+ 			CPU_SR_MASK      = 0xa71f; /* T1 -- S  -- -- I2 I1 I0 -- -- -- X  N  Z  V  C  */
++#ifdef VR_STATIC_SOUND_ONLY
++			CYC_INSTRUCTION  = vr_sound_costs;
++#else
+ 			CYC_INSTRUCTION  = m68ki_cycles[0];
++#endif
+ 			CYC_EXCEPTION    = m68ki_exception_cycle_table[0];
+ 			CYC_BCC_NOTAKE_B = -2;
+ 			CYC_BCC_NOTAKE_W = 2;
+@@ -810,6 +818,7 @@
+ 			CYC_RESET        = 132;
+ 			HAS_PMMU	 = 0;
+ 			return;
++#ifndef VR_STATIC_SOUND_ONLY
+ 		case M68K_CPU_TYPE_SCC68070:
+ 			m68k_set_cpu_type(M68K_CPU_TYPE_68010);
+ 			CPU_ADDRESS_MASK = 0xffffffff;
+@@ -950,6 +959,7 @@
+ 			m68ki_cpu.cyc_reset        = 518;
+ 			HAS_PMMU	       = 1;
+ 			return;
++#endif
+ 	}
+ }
+ 
+@@ -961,6 +971,11 @@
+ #error Sound translation requires the Model 1 sound board configuration
+ #endif
+ #include "vr-sound.inc"
++#ifdef VR_STATIC_SOUND_ONLY
++#include <stdatomic.h>
++static _Atomic unsigned vr_sound_fault = ~0u;
++unsigned vr_sound_missing_pc(void) { return atomic_load_explicit(&vr_sound_fault, memory_order_relaxed); }
++#endif
+ #endif
+ 
+ int m68k_execute(int num_cycles)
+@@ -994,6 +1009,14 @@
+ 		/* Main loop.  Keep going until we run out of clock cycles */
+ 		do
+ 		{
++#ifdef VR_STATIC_SOUND_ONLY
++			if (vr_sound_enabled && vr_sound_run()) continue;
++			// Preserve the first unmapped entry until the frontend reports it.
++			unsigned empty = ~0u;
++			atomic_compare_exchange_strong_explicit(&vr_sound_fault, &empty, REG_PC,
++				memory_order_relaxed, memory_order_relaxed);
++			SET_CYCLES(0);
++#else
+ 			int i;
+ #ifdef VR_NATIVE_SOUND
+ 			if (vr_sound_enabled && vr_sound_run()) continue;
+@@ -1024,6 +1047,7 @@
+ 
+ 			/* Trace m68k_exception, if necessary */
+ 			m68ki_exception_if_trace(); /* auto-disable (see m68kcpu.h) */
++#endif
+ 		} while(GET_CYCLES() > 0);
+ 
+ 		/* set previous PC to current PC for the next entry into the loop */
+@@ -1101,6 +1125,7 @@
+ 
+ void m68k_init(void)
+ {
++#ifndef VR_STATIC_SOUND_ONLY
+ 	static uint emulation_initialized = 0;
+ 
+ 	/* The first call to this function initializes the opcode handler jump table */
+@@ -1110,6 +1135,7 @@
+ 		emulation_initialized = 1;
+ 	}
+ 
++#endif
+ 	m68k_set_int_ack_callback(NULL);
+ 	m68k_set_bkpt_ack_callback(NULL);
+ 	m68k_set_reset_instr_callback(NULL);
+--- a/src/core/mb86233.cpp
++++ b/src/core/mb86233.cpp
+@@ -1146,5 +1146,11 @@
+ 		return;
+ 	}
+ #endif
++#ifdef VR_STATIC_GEOMETRY_ONLY
++	// The package frontend verifies the exact firmware before opening a board.
++	m_stalled = true;
++	m_icount = 0;
++#else
+ 	execute_batch<false>(0);
+-}
++#endif
++}
+--- a/src/machine/model1io.cpp
++++ b/src/machine/model1io.cpp
+@@ -126,6 +126,7 @@
+ 		return;
+ 	}
+ #endif
++#ifndef VR_STATIC_CABINET_ONLY
+ 	double target = usec * CLOCK / 1e6 + m_carry;
+ 	unsigned long start = m_cpu.cyc;
+ #ifdef VR_NATIVE_IO
+@@ -141,6 +142,7 @@
+ 		}
+ 	m_carry = target - double(m_cpu.cyc - start);
+ 	m_time = m_cpu.cyc;
++#endif
+ }
+ 
+ // ---- Z80 map (MAME: model1io_device::mem_map) ----

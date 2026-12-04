@@ -1,0 +1,143 @@
+--- a/src/rt/rec_rt.cpp
++++ b/src/rt/rec_rt.cpp
+@@ -25,7 +25,11 @@
+ 	v60_device *cpu = nullptr;
+ 	int cycles = 0;
+ 	coro_ctx host_ctx, game_ctx;
++#ifdef __vita__
++	std::span<uint8_t> game_stack;
++#else
+ 	std::vector<uint8_t> game_stack;
++#endif
+ 	std::string entries_path;
+ 	std::set<uint32_t> logged;
+ 	std::set<std::pair<uint32_t, uint32_t>> seen;
+@@ -41,6 +45,20 @@
+ static context::state *active = &default_state;
+ static void game_main(void *);
+ 
++#ifdef __vita__
++void set_vita_game_stack(std::span<uint8_t> stack)
++{
++	active->game_stack = stack;
++}
++
++size_t vita_game_stack_used()
++{
++	const auto top = reinterpret_cast<uintptr_t>(active->game_stack.data()) + active->game_stack.size();
++	const auto sp = reinterpret_cast<uintptr_t>(active->game_ctx.sp);
++	return top - sp;
++}
++#endif
++
+ static void select(context::state &next)
+ {
+ 	if (active == &next) return;
+@@ -196,7 +214,7 @@
+ 	reset_fallbacks();
+ 	// Tail jumps between generated functions can nest native stack frames.
+ #ifdef __vita__
+-	active->game_stack.assign(12 << 20, 0);
++	if (active->game_stack.empty()) std::abort();
+ #else
+ 	active->game_stack.assign(256 << 20, 0);
+ #endif
+@@ -206,7 +224,9 @@
+ void detach(v60_device &c)
+ {
+ 	c.own_cycles();
++#ifndef __vita__
+ 	std::vector<uint8_t>().swap(active->game_stack);
++#endif
+ 	active->cpu = nullptr;
+ 	cpu = nullptr;
+ 	pc = nullptr;
+--- a/src/machine/model1io.cpp
++++ b/src/machine/model1io.cpp
+@@ -1,7 +1,7 @@
+ #include "model1io.h"
+ #ifdef VR_NATIVE_IO
+ extern "C" int vr_io_matches(const uint8_t *);
+-extern "C" void vr_io_step(z80 *);
++extern "C" void vr_io_run(z80 *, unsigned long ticks);
+ #endif
+ 
+ namespace {
+@@ -113,14 +113,17 @@
+ {
+ 	double target = usec * CLOCK / 1e6 + m_carry;
+ 	unsigned long start = m_cpu.cyc;
+-	while (double(m_cpu.cyc - start) < target) {
+-		m_time = m_cpu.cyc;
+ #ifdef VR_NATIVE_IO
+-		if (m_native_io) vr_io_step(&m_cpu);
+-		else
++	if (m_native_io && target > 0 && target < 0x80000000u) {
++		// Memory-mapped I/O timestamps itself in mem_r and mem_w.
++		const auto whole = static_cast<unsigned long>(target);
++		vr_io_run(&m_cpu, whole + (double(whole) < target));
++	} else
+ #endif
++		while (double(m_cpu.cyc - start) < target) {
++			m_time = m_cpu.cyc;
+ 			z80_step(&m_cpu);
+-	}
++		}
+ 	m_carry = target - double(m_cpu.cyc - start);
+ 	m_time = m_cpu.cyc;
+ }
+--- a/src/machine/model1_interp.cpp
++++ b/src/machine/model1_interp.cpp
+@@ -108,9 +108,32 @@
+ 	if (camera_follows.empty()) camera_follows.assign(0x8000, 0);
+ 	uint32_t owner = 0;
+ 	bool camera_follow = false;
++	const uint32_t writer_pc = m_maincpu.pc();
++#ifdef VR_VITA_MATRIX_WRITERS
++	// This target packages a single game's immutable video traits. Index its
++	// writer PCs once, retaining the first-match order within each group.
++	static const auto by_pc = [&] {
++		std::map<uint32_t, std::vector<game::matrix_writer>> groups;
++		for (const auto &writer : r.writers) groups[writer.pc].push_back(writer);
++		return groups;
++	}();
++	const auto group = by_pc.find(writer_pc);
++	std::optional<uint32_t> ram_caller;
++	if (group != by_pc.end()) for (const auto &w : group->second) {
++			if (w.caller) {
++				const uint32_t sp = m_maincpu.reg(31);
++				// Only ordinary work RAM outside all read callbacks is repeatable.
++				const bool plain = sp >= 0x500000 && sp <= 0x53fffc &&
++					(!m_gameplay.read_value || writer_pc < m_gameplay.read_pc_first || writer_pc > m_gameplay.read_pc_last) &&
++					(!m_gameplay.read32_value || sp < m_gameplay.read32_watch || sp > std::max(m_gameplay.read32_watch, m_gameplay.read32_watch_end));
++				if (plain && !ram_caller) ram_caller = read32(sp);
++				if ((plain ? *ram_caller : read32(sp)) != w.caller) continue;
++			}
++#else
+ 	for (const game::matrix_writer &w : r.writers)
+-		if (m_maincpu.pc() == w.pc) {
++		if (writer_pc == w.pc) {
+ 			if (w.caller && read32(m_maincpu.reg(31)) != w.caller) continue;
++#endif
+ 			uint32_t rec = m_maincpu.reg(w.record_register) + w.record_offset;
+ 			if (w.indirect) rec = read32(rec);
+ 			owner = rec >= r.records_from && rec < r.records_to ? rec : 1;
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -1567,7 +1567,15 @@
+ 	game::object_effects effect;
+ 	if (m_gameplay.object && !m_probing) effect = m_gameplay.object(owner, tex_adr, poly_adr, size, poly_data);
+ 	if (effect.hidden) return;
+-	if (static_track && !size && !(object_polygon & 0x800000) && !rear && !m_free_cam && !m_probing &&
++	// A complete immutable mesh has the same bounds and depth writers when
++	// the arcade submits it directly as when it supplements the track list.
++#ifdef VR_NATIVE_MESH
++	const bool cull_mesh = static_track || (vita_meshes_ready && !foreground &&
++		!m_video->separate_parts && !m_video->step_model(object_polygon) && !bounds);
++#else
++	const bool cull_mesh = static_track;
++#endif
++	if (cull_mesh && !size && !(object_polygon & 0x800000) && !rear && !m_free_cam && !m_probing &&
+ 		!effect.point && cull_track_mesh(poly_adr, old_z)) return;
+ 	const bool clipped_object = bounds && !rear && !effect.point && m_view->outside(*bounds);
+ 	std::vector<uint32_t> *colours = nullptr;

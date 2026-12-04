@@ -1,0 +1,101 @@
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -28,6 +28,15 @@
+ #ifdef VR_NATIVE_MESH
+ #include <SDL3/SDL_stdinc.h>
+ #include "vr-mesh.inc"
++#include "vr-models.inc"
++
++static const VitaRomModel *vita_rom_model(uint32_t address, uint32_t limit)
++{
++	const auto *end = std::end(vita_models);
++	const auto *model = std::lower_bound(std::begin(vita_models), end, address,
++		[](const VitaRomModel &entry, uint32_t value) { return entry.address < value; });
++	return model != end && model->address == address && (!limit || limit >= model->face_count) ? model : nullptr;
++}
+ 
+ bool model1::prepare_vita_meshes()
+ {
+@@ -1649,12 +1658,16 @@
+ 	// A complete immutable mesh has the same bounds and depth writers when
+ 	// the arcade submits it directly as when it supplements the track list.
+ #ifdef VR_NATIVE_MESH
++	const VitaRomModel *rom_model = vita_meshes_ready && !(object_polygon & 0x800000) ?
++		vita_rom_model(poly_adr, size) : nullptr;
++	const bool complete_mesh = !size || rom_model;
+ 	const bool cull_mesh = static_track || (vita_meshes_ready && !foreground &&
+ 		!m_video->separate_parts && !m_video->step_model(object_polygon) && !bounds);
+ #else
++	const bool complete_mesh = !size;
+ 	const bool cull_mesh = static_track;
+ #endif
+-	if (cull_mesh && !size && !(object_polygon & 0x800000) && !rear && !m_free_cam && !m_probing &&
++	if (cull_mesh && complete_mesh && !(object_polygon & 0x800000) && !rear && !m_free_cam && !m_probing &&
+ 		!effect.point && cull_track_mesh(poly_adr, old_z)) return;
+ 	const bool clipped_object = bounds && !rear && !effect.point && m_view->outside(*bounds);
+ 	std::vector<uint32_t> *colours = nullptr;
+@@ -1855,6 +1868,31 @@
+ 	const bool blend_normals=nearest_mesh && m_shade_from && m_alpha<1;
+ 	const VitaMeshRotation normal_from(m_shade_from,blend_normals),normal_to(m_shade_to,blend_normals);
+ #endif
++	// A complete ROM model has a packed, build-time vertex index. Reserve its
++	// shared points together so clipping can continue allocating intersections.
++	point_t *model_points = nullptr;
++	const uint16_t *face_points = nullptr;
++	if (indexed && rom_model) {
++		const unsigned count = rom_model->vertex_count;
++		require_geometry_space(count - 2, 0);
++		model_points = old_p0;
++		m_pointpt += count - 2;
++		face_points = vita_model_faces + rom_model->faces;
++		const auto *offsets = vita_model_vertices + rom_model->vertices;
++		for (unsigned vertex = 2; vertex < count; ++vertex) {
++			point_t &p = model_points[vertex];
++			const float *xyz = poly_data + poly_adr + offsets[vertex];
++#if defined(__vita__) && defined(__ARM_NEON)
++			if (!mesh_transform.apply(xyz,p.x,p.y,p.z,rom_model->bounded))
++#endif
++			{
++				p.x = xyz[0]; p.y = xyz[1]; p.z = xyz[2];
++				m_view->transform_point(&p);
++			}
++			p.mesh_projected = false;
++			p.mesh_clip = 0xff;
++		}
++	}
+ 	auto place = [&](const float *coords, unsigned vertex, unsigned distance, bool safe_vertex) {
+ 		point_t *p;
+ 		if (distance && distance <= vertex) {
+@@ -1931,7 +1969,10 @@
+ 		// is the top bit of the texture parameter index.
+ 		int lightmode = ((flags >> 17) & 15) | ((flags & 0x00400000) ? 0x80 : 0);
+ 
+-		require_geometry_space(2, 0);
++#ifdef VR_NATIVE_MESH
++		if (!model_points)
++#endif
++			require_geometry_space(2, 0);
+ 		point_t *p0, *p1;
+ 		glm::vec3 vn(poly_data[poly_adr + 1], poly_data[poly_adr + 2], poly_data[poly_adr + 3]);
+ 		if (effect.normal) effect.normal(vn.x, vn.y, vn.z);
+@@ -1946,11 +1987,16 @@
+ 			const unsigned cursor = ref_start + i;
+ 			refs = mesh_refs[mesh_pages[cursor >> 7] * 128 + (cursor & 127)];
+ 			shade_valid &= ~(1u << (i & 31));
+-			p0 = place(poly_data + poly_adr + 4, 2*i, refs & 31, refs & 0x8000);
+-			if (type == 2) {
+-				p1 = positions[(2*i+1) & 31] = p0;
++			if (model_points) {
++				p0 = model_points + face_points[2*i];
++				p1 = model_points + face_points[2*i+1];
+ 			} else {
+-				p1 = place(poly_data + poly_adr + 7, 2*i+1, (refs >> 5) & 31, refs & 0x8000);
++				p0 = place(poly_data + poly_adr + 4, 2*i, refs & 31, refs & 0x8000);
++				if (type == 2) {
++					p1 = positions[(2*i+1) & 31] = p0;
++				} else {
++					p1 = place(poly_data + poly_adr + 7, 2*i+1, (refs >> 5) & 31, refs & 0x8000);
++				}
+ 			}
+ 		} else
+ #endif

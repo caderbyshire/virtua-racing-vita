@@ -1,0 +1,31 @@
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -338,11 +338,14 @@
+ 	if (!m_scanline) {
+ 		std::copy_n(m_inputs, 3, m_frame_inputs.begin());
+ 		if (m_gameplay.frame_begin) m_gameplay.frame_begin();
++		// The Vita pause screen retains the composed bitmap and never asks for redraw().
++#ifndef __vita__
+ 		// the picture on screen was drawn from the state this frame is about to change: keep that
+ 		if (m_smooth && m_shown && m_shown_frame == m_frame) {
+ 			android_frame_trace trace("M1 keep still");
+ 			keep_still();
+ 		}
++#endif
+ 	}
+ 	const int line = m_scanline;
+ 	if (line == VBLANK_LINE) {
+--- a/src/machine/model1_interp.cpp
++++ b/src/machine/model1_interp.cpp
+@@ -398,8 +398,11 @@
+ 		m_logic[0] = m_logic[1] = m_logic_prev = logic_frame{};
+ 		// (when the host puts pictures together on the GPU: drawn in parts, so the 2D screens and
+ 		// curtains don't cost a whole picture drawn at the render scale and uploaded every frame)
++#ifndef __vita__
+ 		if (m_defer_capture) m_capture_pending = true;
+ 		else draw_capture();
++#endif
++		// The Vita smooth presenter draws this same 2D state when it submits the picture.
+ 	}
+ }
+ 

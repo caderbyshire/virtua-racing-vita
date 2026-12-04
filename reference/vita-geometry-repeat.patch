@@ -1,0 +1,15 @@
+--- a/src/core/mb86233.cpp
++++ b/src/core/mb86233.cpp
+@@ -1113,6 +1113,12 @@
+ 		if(m_r != 1) {
+ 			m_pc = m_ppc;
+ 			m_r --;
++			if constexpr (single_instruction) {
++				// The next iteration executes this same fixed firmware word.
++				--m_icount;
++				if (m_stalled || m_icount <= 0) return;
++				continue;
++			}
+ 		}
+ 
+ 	rep_start:

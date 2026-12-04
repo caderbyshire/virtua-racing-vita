@@ -1,0 +1,38 @@
+--- a/src/core/mb86233.h
++++ b/src/core/mb86233.h
+@@ -83,6 +83,15 @@
+ 	bool select_compiled_program();
+ 	void stall() { m_stall = true; m_stalled = true; }
+ 	bool stalled() const { return m_stalled; }
++	// Model 1 calls this only while its input FIFO is still empty. This
++	// no-ALU move reads data[X1] before changing any register or address.
++	bool retry_empty_input(int cycles, u32 instruction)
++	{
++		if (!m_stalled || m_stall || m_ppc != m_pc || m_x1 != 0x100 ||
++		    instruction != 0x1c1da7a0 || cycles <= 0) return false;
++		m_icount = cycles - 1;
++		return true;
++	}
+ 	u16 pc() const { return m_pc; }
+ 
+ 	void gpio0_w(int state) { m_gpio0 = state; }
+--- a/src/machine/model1_tgp_lle.cpp
++++ b/src/machine/model1_tgp_lle.cpp
+@@ -112,8 +112,16 @@
+ 
+ 	void run_until_input()
+ 	{
++		constexpr int budget = 100000;
++#ifdef VR_COMPILED_TGP
++		if (fifo_in.empty() && cpu.retry_empty_input(budget, prog[cpu.pc() & 0x7ff])) {
++			++diagnostics.input_waits;
++			++m.m_tgp_cycles;
++			return;
++		}
++#endif
+ 		for (int guard = 0; guard < 64; guard++) {
+-			m.m_tgp_cycles += cpu.run(100000);
++			m.m_tgp_cycles += cpu.run(budget);
+ 			if (cpu.stalled())
+ 				return;
+ 		}

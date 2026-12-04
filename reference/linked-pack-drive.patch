@@ -1,0 +1,171 @@
+--- a/src/host/main.cpp
++++ b/src/host/main.cpp
+@@ -1358,9 +1358,21 @@
+ 	const bool trace_attract = getenv("M1_ATTRACT_TRACE") != nullptr;
+ 	std::array<int, 5> trace_phase{-1, -1, -1, -1, -1};
+ 	std::array<uint32_t, 5> trace_camera{};
++	auto pack_driver = getenv("M1_VR_LINKED_PACK") && host_game().name == "vr"
++		? game::make_auto_play(game::id{"vr"}, "linked-pack", 0, false) : nullptr;
++	int pack_tick = 0;
+ 	auto run_frame = [&] {
+ 		if (network_cabinet.active()) {
+-            network_cabinet.run_frame(cabinets[0]->machine);
++            auto &machine = cabinets[0]->machine;
++            if (pack_driver && machine.read8(0x501138) == 0x14) {
++                const auto inputs = pack_driver->frame(++pack_tick, machine);
++                for (int i = 0; i < 3; ++i) machine.set_analog_input(i, inputs.analog[i]);
++                machine.m_inputs[1] = uint8_t(~inputs.pressed[1]);
++                if (pack_tick % 30 == 0)
++                    fprintf(stderr, "VR pack: seat %d tick %d lap %u course %u\n", network_cabinet.player(),
++                            pack_tick, machine.read8(0x400d70), machine.read8(0x501934));
++            }
++            network_cabinet.run_frame(machine);
+             linked_cup.update(cabinets[0]->machine, network_cabinet);
+         }
+ 		else if (pair) pair->run_frame();
+@@ -3169,7 +3181,7 @@
+ 		if (offset > c.machine.nvram().size() || size > c.machine.nvram().size() - offset)
+ 			return lan.fail("Invalid LAN NVRAM settings range.");
+ 		if (!network_cabinet.begin(lan, model1_link::get32(bytes.data() + 8),
+-			c.game->lan_retirement_policy(), lan_capacity, local_info->max_link_lead)) return false;
++			c.game->lan_retirement_policy(), lan_capacity, local_info->max_link_lead, host_game().name == "vr")) return false;
+ 		if (host_game().name == "vr") linked_cup.begin(lan.members(true), data_dir + "/linked-cup.txt");
+         lan_saved_eeprom.assign(c.machine.eeprom(), c.machine.eeprom() + model1::EEPROM_SIZE);
+ 		lan_saved_nvram_settings.assign(c.machine.nvram().begin() + offset, c.machine.nvram().begin() + offset + size);
+--- a/src/games/vr/script.cpp
++++ b/src/games/vr/script.cpp
+@@ -154,7 +154,7 @@
+ class qualifying final : public auto_play
+ {
+ public:
+-	explicit qualifying(bool checks) : m_checks(checks) {}
++	explicit qualifying(bool checks, bool pack = false) : m_checks(checks), m_pack(pack) {}
+ 
+ 	script_inputs frame(int f) override
+ 	{
+@@ -182,6 +182,24 @@
+ 
+ 	script_inputs frame(int f, model1 &m) override
+ 	{
++		if (m_pack) {
++			script_inputs controls;
++			controls.analog[0] = 128;
++			controls.analog[1] = 0xff;
++			controls.analog[2] = 0x30;
++			if (m.link() && m.read8(0x501934) == 2 && m.work_ram()[0x1138] == 0x14) {
++				if (!m_road_ready) decode_road(m.coprocessor_data_rom());
++				drive(++m_pack_ticks, m, controls);
++				// The eight grid positions span 70 road units. Let the rear cars
++				// launch first so the field can race together down the straight.
++				const unsigned seat = m.link()->snapshot()[2];
++				if (seat && m_pack_ticks <= 10 * int(seat - 1)) {
++					controls.analog[1] = 0x30;
++					controls.analog[2] = 0xff;
++				}
++			}
++			return controls;
++		}
+ 		auto s = frame(f);
+ 		const auto phase = m.work_ram()[0x1138];
+ 		if (phase == 0x14 && f >= 6130) {
+@@ -281,8 +299,8 @@
+ 	struct row { point front, back; int count = 0, next = -1; };
+ 	std::array<int, quad_count> m_root{};
+ 	std::array<row, quad_count> m_rows{};
+-	bool m_road_ready = false, m_checks;
+-	int m_gear = 0, m_name_age = 0;
++	bool m_road_ready = false, m_checks, m_pack;
++	int m_gear = 0, m_name_age = 0, m_pack_ticks = 0;
+ 	play m_start{ "", true };
+ 	uint16_t m_difficulty = 0;
+ 	uint32_t m_time = 0, m_record = 0, m_confirmed = 0;
+@@ -364,11 +382,20 @@
+ 	void drive(int f, model1 &m, script_inputs &s)
+ 	{
+ 		const uint32_t segment = m.read32(0x400d30);
+-		require(segment < quad_count, "player left the Beginner road loop");
+ 		const point car{ std::bit_cast<float>(m.read32(0x400d1e)),
+ 			std::bit_cast<float>(m.read32(0x400d26)) };
+ 		require(std::isfinite(car.x) && std::isfinite(car.z), "invalid player position");
+-		int rowid = m_root[segment], ahead = rowid;
++		int rowid = 0;
++		if (segment < quad_count) rowid = m_root[segment];
++		else {
++			require(m_pack, "player left the Beginner road loop");
++			float best = INFINITY;
++			for (int i = 0; i < quad_count; i++) if (m_rows[i].count) {
++				const float d = distance(car, m_rows[i].front);
++				if (d < best) { best = d; rowid = i; }
++			}
++		}
++		int ahead = rowid;
+ 		float travelled = 0, curve = 0;
+ 		const float initial = tangent(m_rows[rowid]);
+ 		for (int k = 0; k < 30 && travelled < 60; k++) {
+@@ -379,7 +406,29 @@
+ 			if (r.next < 0) break;
+ 			ahead = r.next;
+ 		}
+-		const int limit = curve > .7f ? 245 : curve > .35f ? 305 : 325;
++		int limit = curve > .7f ? 245 : curve > .35f ? 305 : 325;
++		float lane = curve < .12f ? -3.f : 0.f;
++		if (m_pack) {
++			const unsigned count = std::clamp<unsigned>(m.read8(0x40d826), 1, 8);
++			const unsigned seat = std::clamp<unsigned>(m.link()->snapshot()[2], 1, count);
++			// Follow the centre of the human field with a staggered two-abreast formation.
++			float sum = 0, rear = 0;
++			const float forward_x = std::sin(initial), forward_z = std::cos(initial);
++			for (unsigned i = 1; i < count; ++i) {
++				const unsigned base = 0x400d00 + i * 0x280;
++				const float dx = std::bit_cast<float>(m.read32(base + 0x1e)) - car.x;
++				const float dz = std::bit_cast<float>(m.read32(base + 0x26)) - car.z;
++				const float gap = dx * forward_x + dz * forward_z;
++				sum += gap;
++				rear = std::min(rear, gap);
++			}
++			const float stagger = 4.25f * (float(seat-1) - float(count-1) / 2.f);
++			// A single car recovering from contact can be far behind the mean.
++			// Ease off together so it can rejoin even on a delayed connection.
++			const float regroup = std::max(0.f, -rear - 33.f);
++			limit = std::clamp(int(250.f + (sum / count + stagger) * 2.5f - 3.f * regroup), 80, limit);
++			lane = seat % 2 ? -2.8f : 2.8f;
++		}
+ 		const uint32_t speed = m.read32(0x400d14);
+ 		if (speed > uint32_t(limit)) {
+ 			s.analog[1] = 0x30;
+@@ -391,14 +440,24 @@
+ 			rowid = m_rows[rowid].next;
+ 			target = m_rows[rowid].front;
+ 		}
+-		if (curve < .12f) {
++		if (lane != 0.f) {
+ 			const float angle = tangent(m_rows[rowid]);
+-			target.x -= 3 * std::cos(angle);
+-			target.z += 3 * std::sin(angle);
++			target.x += lane * std::cos(angle);
++			target.z -= lane * std::sin(angle);
+ 		}
+ 		const float heading = -int16_t(m.read16(0x400d36)) * tau / 65536;
+ 		const float error = std::remainder(std::atan2(target.x - car.x, target.z - car.z) - heading, tau);
+ 		s.analog[0] = std::clamp(int(128 + error * 240), 32, 224);
++		if (m_pack) {
++			// Manual entrants may hit the first-gear limiter below 90 km/h.
++			// Hold the button across an arcade input scan and consult the actual gear.
++			const unsigned gear = m.read32(0x400e56), rpm = m.read32(0x400e5a);
++			if (f % 20 < 7) {
++				if (gear < 6 && rpm > 13700) s.pressed[1] = 0x20;
++				else if (gear && rpm < 7600) s.pressed[1] = 0x10;
++			}
++			return;
++		}
+ 		if (m_gear < 3 && speed > uint32_t(90 + m_gear * 45) && f % 60 == 0) {
+ 			s.pressed[1] = 0x20;
+ 			m_gear++;
+@@ -410,6 +469,7 @@
+ 
+ std::unique_ptr<auto_play> make_auto_play(const std::string &scenario, uint32_t, bool checks)
+ {
++	if (scenario == "linked-pack") return std::make_unique<qualifying>(false, true);
+ 	if (scenario == "qualifying") return std::make_unique<qualifying>(checks);
+ 	if (!scenario.empty() && scenario != "alternate" && scenario != "intermediate" &&
+ 		scenario != "views" && scenario != "service") return nullptr;

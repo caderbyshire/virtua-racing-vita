@@ -1,0 +1,30 @@
+--- a/src/machine/m1audio.cpp
++++ b/src/machine/m1audio.cpp
+@@ -343,15 +343,22 @@
+ 	m_pcm_phase -= npcm;
+ 	m_ym_phase -= nym;
+ 	if (npcm > 0) {
+-		// (kept between calls: this runs every scanline, and a new buffer each time was ~100k allocations a second)
+-		auto &l1 = m_tmp[0], &r1 = m_tmp[1], &l2 = m_tmp[2], &r2 = m_tmp[3];
+-		for (auto &t : m_tmp) t.resize(npcm);
++		// One 41 us scanline normally produces one or two PCM samples.
++		int16_t line[4][4];
++		int16_t *channels[] = {line[0], line[1], line[2], line[3]};
++		if (npcm > 4) {
++			for (unsigned ch = 0; ch < 4; ++ch) {
++				m_tmp[ch].resize(npcm);
++				channels[ch] = m_tmp[ch].data();
++			}
++		}
++		const auto &[l1, r1, l2, r2] = channels;
+ #ifdef __vita__
+ 		m_pcm1.waveform_bank = m_bank1;
+ 		m_pcm2.waveform_bank = m_bank2;
+ #endif
+-		m_pcm1.generate(l1.data(), r1.data(), npcm);
+-		m_pcm2.generate(l2.data(), r2.data(), npcm);
++		m_pcm1.generate(l1, r1, npcm);
++		m_pcm2.generate(l2, r2, npcm);
+ 		for (int i = 0; i < npcm; i++) {
+ 			// MAME's routes: each MultiPCM at 0.5 (times the player's music and effects volumes)
+ 			m_pcm_buf.l.push_back(0.5f * (m_music * l1[i] + m_effects * l2[i]));

@@ -1,0 +1,77 @@
+--- a/src/machine/model1io.h
++++ b/src/machine/model1io.h
+@@ -6,6 +6,9 @@
+ #pragma once
+ #include "mame_lite.h"
+ #include <array>
++#if defined(__vita__) || defined(VR_TEST_CABINET_SERVICE)
++#include "cabinet_io.h"
++#endif
+ extern "C" {
+ #include "../../third_party/z80/z80.h"
+ }
+@@ -33,6 +36,9 @@
+ 		int bits = 0, cmd_ee = 0, ee_addr = 0;
+ 		bool locked = true;
+ 		uint64_t ready_at = 0, cs_rise = 0;
++#if defined(__vita__) || defined(VR_TEST_CABINET_SERVICE)
++		VRCabinetIO cabinet{};
++#endif
+ 	};
+ 
+ 	static constexpr int CLOCK = 4000000;    // 32 MHz / 8
+@@ -58,6 +64,9 @@
+ 
+ private:
+ 	bool m_native_io = false;
++#if defined(__vita__) || defined(VR_TEST_CABINET_SERVICE)
++	VRCabinetIO m_cabinet{};
++#endif
+ 	std::vector<uint8_t> m_rom;
+ 	uint8_t m_ram[0x2000]{};
+ 	uint8_t *m_dpram;
+--- a/src/machine/model1io.cpp
++++ b/src/machine/model1io.cpp
+@@ -26,6 +26,9 @@
+ 
+ void model1io::reset()
+ {
++#if defined(__vita__) || defined(VR_TEST_CABINET_SERVICE)
++	vr_cabinet_io_reset(&m_cabinet);
++#endif
+ 	z80_init(&m_cpu);
+ 	m_cpu.read_byte = z_read;
+ 	m_cpu.write_byte = z_write;
+@@ -47,6 +50,9 @@
+ model1io::state model1io::save_state() const
+ {
+ 	state saved;
++#if defined(__vita__) || defined(VR_TEST_CABINET_SERVICE)
++	saved.cabinet = m_cabinet;
++#endif
+ 	std::copy(std::begin(inputs), std::end(inputs), saved.inputs.begin());
+ 	std::copy(std::begin(analog_inputs), std::end(analog_inputs), saved.analog_inputs.begin());
+ 	saved.outputs = outputs;
+@@ -79,6 +85,9 @@
+ 
+ void model1io::load_state(const state &saved)
+ {
++#if defined(__vita__) || defined(VR_TEST_CABINET_SERVICE)
++	m_cabinet = saved.cabinet;
++#endif
+ 	std::copy(saved.inputs.begin(), saved.inputs.end(), std::begin(inputs));
+ 	std::copy(saved.analog_inputs.begin(), saved.analog_inputs.end(), std::begin(analog_inputs));
+ 	outputs = saved.outputs;
+@@ -111,6 +120,12 @@
+ 
+ void model1io::run(double usec)
+ {
++#if defined(__vita__) || defined(VR_TEST_CABINET_SERVICE)
++	if (m_native_io) {
++		vr_cabinet_io_run(&m_cabinet, usec * (CLOCK / 1e6), m_dpram, inputs, analog_inputs, eeprom, &outputs);
++		return;
++	}
++#endif
+ 	double target = usec * CLOCK / 1e6 + m_carry;
+ 	unsigned long start = m_cpu.cyc;
+ #ifdef VR_NATIVE_IO

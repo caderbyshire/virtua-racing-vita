@@ -1,0 +1,316 @@
+--- a/src/rt/rec_rt.cpp
++++ b/src/rt/rec_rt.cpp
+@@ -4,6 +4,9 @@
+ // interpreter for code the recompiler didn't reach.
+ #include "rec_rt.h"
+ #include "coro.h"
++#if defined(__vita__) || defined(VR_TEST_HOST_STACK)
++#include "vita_host_stack.h"
++#endif
+ 
+ #define PC (*rec::pc)
+ #define TICK() do { if ((rec::cycles -= 8) <= 0 || rec::cpu->irq_line_up()) rec::after_insn_slow(); } while (0)
+@@ -215,10 +218,41 @@
+ 		coro_init(&active->game_ctx, active->game_stack.data(), active->game_stack.size(), game_main, nullptr);
+ }
+ 
++#if defined(__vita__) || defined(VR_TEST_HOST_STACK)
++// Cabinet contexts take turns on one foreground thread. A service request
++// yields within the current instruction, without spending another CPU cycle.
++static bool on_game_stack = false;
++static void (*host_work)(void *) = nullptr;
++static void *host_argument = nullptr;
++
++void on_host_stack(void (*work)(void *), void *argument)
++{
++	if (!on_game_stack) {
++		work(argument);
++		return;
++	}
++	host_work = work;
++	host_argument = argument;
++	yield();
++}
++#endif
++
+ void run(int n)
+ {
+ 	cycles += n;   // the last slice's overrun carries, as on MAME's scheduler
++#if defined(__vita__) || defined(VR_TEST_HOST_STACK)
++	for (;;) {
++		on_game_stack = true;
++		coro_switch(&active->host_ctx, &active->game_ctx);
++		on_game_stack = false;
++		if (!host_work) break;   // the regular end of a scanline
++		auto work = host_work;
++		host_work = nullptr;
++		work(host_argument);
++	}
++#else
+ 	coro_switch(&active->host_ctx, &active->game_ctx);
++#endif
+ }
+ 
+ } // namespace rec
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -153,7 +153,7 @@
+ 	void run_frame();
+ #if (defined(__ANDROID__) && defined(M1_ALWAYS_FRAME_TIMINGS)) || defined(__vita__)
+ 	struct simulation_sample {
+-		int64_t v60 = 0, tgp = 0, io = 0, audio = 0;
++		int64_t v60 = 0, tgp = 0, io = 0, audio = 0, capture = 0;
+ 		int tgp_calls = 0;
+ 		bool valid = true;
+ 		int64_t now();
+@@ -445,6 +445,7 @@
+ 		spoint_t s;
+ 		float fx = 0, fy = 0;   // s before truncation, for the crack-free filler above 1x
+ 		bool passes_eye = false;      // (smooth motion, separate parts) crosses the eye's plane near the eye between the lists blended
++		bool mesh_projected = false;  // valid for this indexed object and view
+ 		float eye_move = 0;           // (the same) how far it moves between those lists
+ 	};
+ 
+@@ -510,6 +511,7 @@
+ 	bool m_wide_frame = true;        // the scene uses the extra width; else it stays 4:3
+ 	bool m_camera_wide = true;       // last camera selected a wide scene (before screen art overrides it)
+ 	struct slot {
++		int matrix_word = 0;
+ 		float mat[12] = { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 };
+ 		std::vector<uint32_t> polys;
+ 		std::vector<game::render_object> extra;
+@@ -531,7 +533,6 @@
+ 	};
+ 	struct logic_frame {
+ 		std::vector<uint16_t> list;                  // the display list as the game left it
+-		uint64_t hash = 0;
+ 		int frame = 0;
+ 		uint16_t hscr = 0, vscr = 0;                 // the sky map's scroll
+ 		std::vector<struct slot> slots;              // matrix commands and the objects drawn with each
+@@ -642,6 +643,7 @@
+ 	int m_cam_move_next = 0;
+ 	void index_objects(logic_frame &lf);
+ 	void retain_culled_records(logic_frame &frame, const logic_frame &previous);
++	bool same_display_list(const uint16_t *shown) const;
+ 	void record_frame();
+ 	void draw_capture();
+ 	bool smooth_matrix(uint32_t poly_adr, float *out);
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -316,7 +316,9 @@
+ 	m_simulation_sample = trace_simulation ? &sample : nullptr;
+ #endif
+ #ifdef __vita__
+-	if (m_audio && !m_scanline && !on_line && !on_instruction && !m_comm)
++	m_vita_sound.stats = {};
++	const unsigned phase = m_ram_b[0x1138];
++	if ((phase == 0x12 || phase == 0x14) && m_audio && !m_scanline && !on_line && !on_instruction && !m_comm)
+ 		m_vita_sound.begin(*m_audio, m_audio_out, m_uart_rx, m_uart_rx_left,
+ 			CYCLES_PER_LINE, UART_BYTE_CYCLES, CYCLES_PER_LINE * 1e6 / CPU_CLOCK, m_simulation_sample != nullptr);
+ 	struct finish_sound {
+@@ -415,9 +417,15 @@
+ 	// MAME draws the screen when vblank ends (VIDEO_UPDATE_AFTER_VBLANK): the 2D layers are
+ 	// as the vblank handler left them
+ 	if (m_draw) {
++#ifdef __vita__
++		const int64_t begin_capture = sample ? sample->now() : 0;
++#endif
+ 		android_frame_trace trace("M1 simulation frame capture");
+ 		if (m_smooth) record_frame();     // drawn later, for the moment shown (render_smooth)
+ 		else capture_arcade_frame();
++#ifdef __vita__
++		if (sample) sample->capture += sample->now() - begin_capture;
++#endif
+ 	}
+ 	m_frame++;
+ }
+--- a/src/machine/model1_interp.cpp
++++ b/src/machine/model1_interp.cpp
+@@ -205,6 +205,7 @@
+ 			break;
+ 		case 0xb: {
+ 			slot sl;
++			sl.matrix_word = off;
+ 			sl.rear_view_pivot = m_list_rear_target[m_picture_buffer] == uint32_t(off);
+ 			for (const auto &view : m_video->edge_viewports)
+ 				if (int16_t(viewport[0]) == view.x && 383 - (int16_t(viewport[1]) - 39) == view.y)
+@@ -223,7 +224,7 @@
+ 				sl.extra = it->second;
+ 				for (const auto &object : sl.extra) sl.polys.push_back(object.polygon);
+ 			}
+-			lf.slots.push_back(sl);
++			lf.slots.push_back(std::move(sl));
+ 			off += 26;
+ 			break;
+ 		}
+@@ -324,53 +325,66 @@
+ 	return true;
+ }
+ 
++// Compare the list the cabinet is showing with the last captured one. A matrix
++// can acquire extra objects without any display RAM changing. Match those
++// objects on the same command offsets and fields used by the original capture.
++bool model1::same_display_list(const uint16_t *shown) const
++{
++	const auto &previous = m_logic[1];
++	if (previous.list.size() != 0x8000 ||
++		std::memcmp(shown, previous.list.data(), 0x8000 * sizeof(*shown)) != 0) return false;
++
++	const auto &extra = m_list_extra[m_picture_buffer];
++	auto same_object = [](const game::render_object &a, const game::render_object &b) {
++		return a.texture == b.texture && a.polygon == b.polygon && a.size == b.size &&
++			a.owner == b.owner && a.transform.has_value() == b.transform.has_value() &&
++			(!a.transform || std::memcmp(a.transform->data(), b.transform->data(), 12 * sizeof(float)) == 0);
++	};
++	// Slot zero precedes the first matrix. Retained records are interpolated
++	// copies appended after indexing, outside the original command list.
++	for (size_t i = 1; i < previous.slots.size(); ++i) {
++		const auto &part = previous.slots[i];
++		if (part.retained) break;
++		auto it = extra.find(part.matrix_word);
++		if (it == extra.end()) {
++			if (!part.extra.empty()) return false;
++		} else if (!std::equal(part.extra.begin(), part.extra.end(), it->second.begin(), it->second.end(), same_object)) {
++			return false;
++		}
++	}
++	return true;
++}
++
+ void model1::record_frame()
+ {
+ 	record_tile_slides();
+ 	// No new list this frame (the game draws its 3D every other frame at times, as on the name
+ 	// entry's turning ring): the board keeps showing the last one, so the picture carries on.
+ 	int objects = m_logic[1].list.empty() ? 0 : m_logic[1].objects;
+-	if ((m_listctl[1] & 0x1f) == 0x1f) {
+-		const uint16_t *shown = picture_list();
++	const uint16_t *shown = (m_listctl[1] & 0x1f) == 0x1f ? picture_list() : nullptr;
++	if (shown && !same_display_list(shown)) {
+ 		logic_frame lf;
+ 		lf.list.assign(shown, shown + 0x8000);
+-		uint64_t h = 1469598103934665603ull;
+-		for (uint16_t w : lf.list) h = (h ^ w) * 1099511628211ull;
+ 		lf.frame = int(m_frame);
+ 		lf.hscr = m_tiles.tile_r(0x5002);
+ 		lf.vscr = m_tiles.tile_r(0x5006);
+ 		index_objects(lf);
+-		for (size_t i = 0; i < lf.slots.size(); i++)
+-			if (!lf.slots[i].extra.empty()) {
+-				h = (h ^ i) * 1099511628211ull;
+-				for (const auto &object : lf.slots[i].extra) {
+-					for (uint32_t value : { object.texture, object.polygon, object.size, object.owner })
+-						h = (h ^ value) * 1099511628211ull;
+-					if (object.transform)
+-						for (float value : *object.transform)
+-							h = (h ^ std::bit_cast<uint32_t>(value)) * 1099511628211ull;
+-				}
+-			}
+-		lf.hash = h;
+ 		lf.camera = m_list_camera[m_picture_buffer];
+ 		// (a list with nothing of a record or the world in it keeps an older list's camera)
+ 		lf.has_camera = m_list_has_camera[m_picture_buffer] && m_video->records
+ 			&& std::any_of(lf.slots.begin(), lf.slots.end(), [](const slot &sl) { return sl.owner != 0; });
+ 		objects = lf.objects;
+-		static const bool log = getenv("M1_LOG_SMOOTH") != nullptr;
+-		if (lf.hash != m_logic[1].hash) {
+-			const logic_frame &z = m_logic[0], &a = m_logic[1];
+-			retain_culled_records(lf, a);
+-			lf.move = list_move(a, lf);
+-			// A missed game update carries the preceding motion, rather than stopping and catching up.
+-			lf.still = lf.move >= 0 && a.move > 0.01 && a.move < 0.3 && lf.move < 0.05 * a.move && !z.list.empty() && lf.frame - a.frame == a.frame - z.frame;
+-			lf.carried = lf.still ? a.move : 0;
+-			smooth_turn(lf, m_logic[1]);
+-			follow_records(lf, m_logic[1]);
+-			m_logic_prev = std::move(m_logic[0]);
+-			m_logic[0] = std::move(m_logic[1]);
+-			m_logic[1] = std::move(lf);
+-		}
++		const logic_frame &z = m_logic[0], &a = m_logic[1];
++		retain_culled_records(lf, a);
++		lf.move = list_move(a, lf);
++		// A missed game update carries the preceding motion, rather than stopping and catching up.
++		lf.still = lf.move >= 0 && a.move > 0.01 && a.move < 0.3 && lf.move < 0.05 * a.move && !z.list.empty() && lf.frame - a.frame == a.frame - z.frame;
++		lf.carried = lf.still ? a.move : 0;
++		smooth_turn(lf, m_logic[1]);
++		follow_records(lf, m_logic[1]);
++		m_logic_prev = std::move(m_logic[0]);
++		m_logic[0] = std::move(m_logic[1]);
++		m_logic[1] = std::move(lf);
+ 	}
+ 	// the sky's scroll, every frame, with the fractions the game dropped: the smooth sky goes by these
+ 	const uint16_t h = m_tiles.tile_r(0x5002), v = m_tiles.tile_r(0x5006);
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -1740,21 +1740,31 @@
+ 		!effect.point && !effect.normal && !eye_from && !m_probing && !m_free_cam && !rear;
+ 	const unsigned first_face = poly_adr + 6;
+ 	const unsigned ref_start = (first_face % 10) * mesh_stride + first_face / 10;
+-	std::array<glm::vec3, 32> positions;
++	// Clipping allocates its intersections separately. References within this
++	// object can share the original point and its exact screen projection.
++	std::array<point_t *, 32> positions;
++	old_p0->mesh_projected = old_p1->mesh_projected = false;
+ 	struct lighting { int value, from, to; };
+ 	std::array<lighting, 32> shades;
+ 	uint32_t shade_valid = 0;
+ 	auto place = [&](point_t *p, unsigned vertex, unsigned distance) {
+ 		if (distance && distance <= vertex) {
+-			const auto &xyz = positions[(vertex - distance) & 31];
+-			p->x = xyz.x; p->y = xyz.y; p->z = xyz.z;
++			p = positions[(vertex - distance) & 31];
+ 		} else {
+ 			transform_uncached(p);
+-		}
+-		positions[vertex & 31] = {p->x, p->y, p->z};
++			p->mesh_projected = false;
++		}
++		positions[vertex & 31] = p;
++		return p;
+ 	};
+ #endif
+ 	const auto project = [&](point_t *p) {
++#ifdef VR_NATIVE_MESH
++		if (indexed) {
++			if (p->mesh_projected) return;
++			p->mesh_projected = true;
++		}
++#endif
+ 		if (p->z > 0)
+ 			m_view->project_point(p);
+ 		else {
+@@ -1831,12 +1841,11 @@
+ 			const unsigned cursor = ref_start + i;
+ 			refs = mesh_refs[mesh_pages[cursor >> 7] * 128 + (cursor & 127)];
+ 			shade_valid &= ~(1u << (i & 31));
+-			place(p0, 2*i, refs & 31);
++			p0 = place(p0, 2*i, refs & 31);
+ 			if (type == 2) {
+-				*p1 = *p0;
+-				positions[(2*i+1) & 31] = positions[(2*i) & 31];
++				p1 = positions[(2*i+1) & 31] = p0;
+ 			} else {
+-				place(p1, 2*i+1, (refs >> 5) & 31);
++				p1 = place(p1, 2*i+1, (refs >> 5) & 31);
+ 			}
+ 		} else
+ #endif
+@@ -2046,12 +2055,12 @@
+ 		if (!old_p1_projected) project(old_p1);
+ 		old_p0_projected = old_p1_projected = true;
+ 		project(p0);
+-		if (type == 2) {
+-			p1->xx = p0->xx; p1->yy = p0->yy;
+-			p1->fx = p0->fx; p1->fy = p0->fy;
+-			p1->s = p0->s;
+-		} else {
+-			project(p1);
++		if (p1 != p0) {
++			if (type == 2) {
++				p1->xx = p0->xx; p1->yy = p0->yy;
++				p1->fx = p0->fx; p1->fy = p0->fy;
++				p1->s = p0->s;
++			} else project(p1);
+ 		}
+ 		projected = true;
+ 		{

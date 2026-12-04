@@ -1,0 +1,23 @@
+--- a/src/host/model1_lan.h
++++ b/src/host/model1_lan.h
+@@ -150,7 +150,7 @@
+ 		}
+ 		return true;
+ 	}
+-	bool ready_for_frame(model1 &machine) const
++	bool ready_for_frame(model1 &machine, bool *lead_limited = nullptr) const
+ 	{
+ 		const auto *board = machine.link();
+ 		if (!board || !board->ready() || board->snapshot()[1] != role()) return true;
+@@ -158,7 +158,10 @@
+ 			if (i == m_player - 1 || !(m_active_mask & (1u << i))) continue;
+ 			if (!m_peers[i].available()) return false;
+ 			const uint32_t lead = uint32_t(board->ticks()) - m_peers[i].frame();
+-			if (lead < 0x80000000u && lead > m_max_lead) return false;
++			if (lead < 0x80000000u && lead > m_max_lead) {
++				if (lead_limited) *lead_limited = true;
++				return false;
++			}
+ 		}
+ 		return true;
+ 	}

@@ -1,0 +1,12 @@
+--- a/src/machine/model1_video.cpp
++++ b/src/machine/model1_video.cpp
+@@ -1274,7 +1274,8 @@
+ #endif
+ float model1::compute_specular(glm::vec3& normal, glm::vec3& light, float diffuse, int lmode)
+ {
+-	if (!m_view->spec_enable || diffuse <= 0.0f)
++	// The original reflection can light a face even when its diffuse term is zero.
++	if (!m_view->spec_enable || (!m_original_cabinet && diffuse <= 0.0f))
+ 		return 0.0f;
+ 
+ 	const lightparam_t &lp = m_view->lightparams[lmode];

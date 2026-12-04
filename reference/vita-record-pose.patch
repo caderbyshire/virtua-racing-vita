@@ -1,0 +1,58 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -199,6 +199,7 @@
+ 	bool racing_geometry_counts(uint64_t &native, uint64_t &firmware) const;
+ 	bool append_racing_view(uint32_t &last);
+ 	unsigned append_racing_object(uint16_t &kind, uint32_t &limit);
++	bool push_racing_record_pose(uint32_t record, uint16_t &heading);
+ 	bool copy_racing_matrix(uint32_t list_address);
+ 	uint64_t racing_matrix_copies() const;
+ 	bool project_racing_car(uint32_t car);
+--- a/src/machine/model1_tgp_lle.cpp
++++ b/src/machine/model1_tgp_lle.cpp
+@@ -438,6 +438,45 @@
+ 	return m_lle ? m_lle->matrix_copies : 0;
+ #else
+ 	return 0;
++#endif
++}
++
++bool model1::push_racing_record_pose(uint32_t record, uint16_t &heading)
++{
++#ifdef VR_NATIVE_RACING_GEOMETRY
++    static const bool watch = getenv("M1_WATCHW") != nullptr;
++    if (watch || m_maincpu.pc() != 0xfead67 || !m_lle || !m_lle->native_enabled ||
++        m_lle->firmware_command || !m_lle->fifo_in.empty() || !m_lle->fifo_out.empty() ||
++        m_gameplay.copro_write || (m_gameplay.read_value &&
++            m_gameplay.read_pc_first <= 0xfead86 && m_gameplay.read_pc_last >= 0xfead77))
++        return false;
++
++    const uint8_t *data;
++    if (record - 0x400000u <= m_ram_a.size() - 0x6c) data = m_ram_a.data() + (record - 0x400000u);
++    else if (record - 0x500000u <= m_ram_b.size() - 0x6c) data = m_ram_b.data() + (record - 0x500000u);
++    else return false;
++    if (m_gameplay.read32_value && m_gameplay.read32_watch <= record + 0x29 &&
++        std::max(m_gameplay.read32_watch,m_gameplay.read32_watch_end) >= record + 0x1e)
++        return false;
++
++    static_assert(sizeof(VRPoint) == 12 && std::endian::native == std::endian::little);
++    VRPoint position;
++    int16_t yaw;
++    std::memcpy(&position,data + 0x1e,sizeof(position));
++    std::memcpy(&yaw,data + 0x6a,sizeof(yaw));
++    auto &t = *m_lle;
++    if (!t.geometry->push_translated_yaw(position,yaw)) return false;
++    heading = uint16_t(yaw);
++    m_v60_copro_fifo_w = uint32_t(int32_t(yaw));
++    t.native_commands += 3;
++    t.diagnostics.input_read += 7;
++    t.diagnostics.input_written += 7;
++    t.diagnostics.input_peak = std::max(t.diagnostics.input_peak,size_t(1));
++    return true;
++#else
++    (void)record;
++    (void)heading;
++    return false;
+ #endif
+ }
+ 

@@ -1,0 +1,12 @@
+--- a/src/machine/model1_gpu.cpp
++++ b/src/machine/model1_gpu.cpp
+@@ -219,8 +219,7 @@
+ #if defined(__vita__) || defined(VR_VITA_TILES)
+ static bool cabinet_tile_phase(uint8_t phase)
+ {
+-	return phase == 0x03 || phase == 0x07 || phase == 0x10 || phase == 0x12 ||
+-		phase == 0x14 || phase == 0x1c;
++	return phase == 0x10 || phase == 0x12 || phase == 0x14 || phase == 0x1c;
+ }
+ #endif
+ 
