@@ -11,6 +11,6 @@ Build the original Model 1 arcade racer for your Vita using your own authorised 
 
 **Known performance limitation.** The arcade results screen uses software rendering. Older OLED tests recorded lower FPS there, and a dip has also been reported while waiting in multiplayer. The driving-lap figures apply to driving.
 
-**Validation.** A fresh Linux source-kit build using the two local ROM archives completed, booted the resulting VPK under Vita3K and finished its automated race test. OLED hosting tests on the preceding multiplayer build covered two through eight total racers. Software replays matched 18,963 pictures and 16,521,753 stereo frames. Windows building via WSL 2 is documented and awaits an end-to-end Windows run. The final RC1 OLED soak is pending.
+**Validation.** The maintainer drove the final 00.97 RC1 on an OLED Vita and approved it for release. Earlier OLED hosting tests covered two through eight total racers. A fresh Linux build from the two local ROM archives booted in Vita3K and completed its automated race test. Software replays matched 18,963 pictures and 16,521,753 stereo frames. The Windows guide uses WSL 2 and awaits an end-to-end run on Windows.
 
 **Support.** This is a hobby release provided as-is. No individual technical support, troubleshooting service or response to reports is offered. The manual includes self-service troubleshooting.
