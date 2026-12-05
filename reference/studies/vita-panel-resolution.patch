@@ -1,0 +1,245 @@
+--- a/native/arcade/main.cpp
++++ b/native/arcade/main.cpp
+@@ -1441,7 +1441,8 @@
+ #ifdef VR_VITA_GXM_PRESENT
+                 if (present_enabled && machine->gpu3d_on() && !viewing_scores && !awaiting_picture &&
+                     direct_options) {
+-                    gpu->set_gpu_polygons(course_picture && cabinet_polygons,course_picture && cabinet_polygons);
++                    gpu->set_gpu_polygons(course_picture && cabinet_polygons,course_picture && cabinet_polygons,
++                                          graphics.shape!=1,graphics.shape==2);
+                     direct_start_view=machine->vita_picture_view();
+                     machine->set_gpu3d_target(true);
+ #ifdef VR_ENHANCED_GXM
+--- a/native/arcade/vita_gpu.h
++++ b/native/arcade/vita_gpu.h
+@@ -27,7 +27,7 @@
+     uint64_t direct_draw_calls=0,panel_frames=0,panel_rectangles=0,panel_fallbacks=0;
+     virtual bool take_sorted_target(size_t count,const VitaBatchAt &batch_at,int w,int h,int top,int bottom,
+                                     bool blend_shadows,int target) { return false; }
+-    virtual void set_gpu_polygons(bool enabled,bool cabinet_grid) {}
++    virtual void set_gpu_polygons(bool enabled,bool cabinet_grid,bool wide,bool fit) {}
+     virtual bool present_cpu_picture(const uint32_t *,bool,bool,bool,VitaScaleSample *previous=nullptr,unsigned phase=0) { return false; }
+     virtual bool present(const model1::gpu_parts &,bool,bool,bool) { return false; }
+ };
+--- a/native/arcade/vita_gpu.cpp
++++ b/native/arcade/vita_gpu.cpp
+@@ -604,8 +604,8 @@
+         auto &edges=*gpu.fixed_edges();
+         edges.clear();
+         edges.push_back({1,249,252,878192,32440320,-183500,-10704213,0,495});
+-        gpu.set_gpu_polygons(hardware,method==2);
+         const bool wide=aspect!=1,fit=aspect==2;
++        gpu.set_gpu_polygons(hardware,method==2,wide,fit);
+         if (!gpu.take_target(polys,spans,0,width,height,58,251,0) ||
+             !gpu.present(parts,wide,fit,false) ||
+             !vr_screen_check_arcade(reference.data(),width,height,wide,fit,false,true)) return false;
+--- a/native/arcade/vita_gpu_present.inc
++++ b/native/arcade/vita_gpu_present.inc
+@@ -45,6 +45,8 @@
+ }
+ bool gpu_polygons=false,panel_polygons=false,panel_ready=false,original_grid=false,cabinet_polygons=false;
+ unsigned panel_quads=0;
++bool sorted_panel_mesh=false, cabinet_surface=false;
++unsigned border_count=0;
+ 
+ bool wait_for_display() {
+     if (!display_pending) return true;
+@@ -167,8 +169,7 @@
+ }
+ 
+ void screen_rectangles(Vertex *blit,int black,bool wide,bool fit) {
+-    const int cols=wide?960:726,rows=wide && !fit?540:544;
+-    const int left=(960-cols)/2,top=(544-rows)/2;
++    const auto [cols,rows,left,top]=VitaScanoutShape::bounds(wide,fit);
+     const float ink=(black+0.5f)/atlas_height;
+     rectangle(blit,0,0,960,544,0.0625f,ink,0.0625f,ink);
+     // Cabinet pixel centres exactly on a texel boundary round up. The
+@@ -297,8 +298,8 @@
+         if (!plane.render(frame_polys,frame_spans,frame_edges,first_row,after_row) ||
+             !upload(layers[polygons],{plane.data(),int(width),int(height),width,plane_gen,plane_gen-1,plane.changed_bands()})) return false;
+     }
+-    auto *scene=original_grid ? target : display_target;
+-    auto *output=original_grid ? &surface : display_out;
++    auto *scene=cabinet_surface ? target : display_target;
++    auto *output=cabinet_surface ? &surface : display_out;
+     auto begin_scene=[&](SceGxmRenderTarget *target_surface,SceGxmColorSurface *colour,const char *name) {
+ #ifdef VR_GXM_STAGE_TRACE
+         const uint64_t start=cost ? SDL_GetTicksNS() : 0;
+@@ -311,7 +312,7 @@
+     };
+     if (!begin_scene(scene,output,"race scene")) return false;
+     Vertex *v=static_cast<Vertex *>(rects.data);
+-    bool drawn=projection(original_grid?width:960,original_grid?height:544) && draw_rect(palette_tex,solid,v);
++    bool drawn=projection(cabinet_surface?width:960,cabinet_surface?height:544) && draw_rect(palette_tex,solid,v);
+     for (int texture : display_layers) {
+         if (!drawn) break;
+         v+=4;
+@@ -322,11 +323,13 @@
+             if (texture==polygons && prepared_target>=0) ++direct_draw_calls;
+         }
+     }
++    for (unsigned i=0; drawn && i<border_count; ++i)
++        drawn=draw_rect(palette_tex,solid,display_blit+4*i);
+     if (!finish_scene(drawn)) return false;
+ #ifdef VR_GXM_STAGE_TRACE
+     if (cost) cost->cabinet_fence=cost->fence_ns;
+ #endif
+-    if (!original_grid) return true;
++    if (!cabinet_surface) return true;
+     // Publish the completed tile surface before sampling it in a second scene.
+     if (!resolve(0,height-1)) return false;
+ #ifdef VR_GXM_STAGE_TRACE
+@@ -341,7 +344,13 @@
+     return finished;
+ }
+ public:
+-void set_gpu_polygons(bool enabled,bool cabinet_grid) override {
++void set_gpu_polygons(bool enabled,bool cabinet_grid,bool wide,bool fit) override {
++#ifdef VR_ENHANCED_GXM
++    // Use the same three aspect modes as the stock scanout.
++    const auto view=VitaScanoutShape::bounds(wide,fit);
++    panel_scale={float(view.columns)/width,float(view.rows)/height};
++    panel_origin={float(view.left),float(view.top)};
++#endif
+     gpu_polygons=enabled;
+     cabinet_polygons=cabinet_grid;
+ }
+@@ -358,7 +367,7 @@
+                         bool blend_shadows,int target_id) override {
+     if (!gpu_polygons || !cabinet_polygons || !acquire_polygon_target(w,h,top,bottom)) return false;
+     const uint64_t start=SDL_GetTicksNS();
+-    enhanced_target=pack_sorted_mesh(count,batch_at,blend_shadows);
++    sorted_panel_mesh=enhanced_target=pack_sorted_mesh(count,batch_at,blend_shadows);
+     enhanced_vertices_ns+=SDL_GetTicksNS()-start;
+     if (!enhanced_target) return false;
+ #ifdef VR_GXM_STAGE_TRACE
+@@ -372,6 +381,7 @@
+ bool take_target(std::vector<gpu3d_poly> &polys,std::vector<gpu3d_span> &spans,size_t extra,
+                  int w,int h,int top,int bottom,int target_id) override {
+     if (extra || !acquire_polygon_target(w,h,top,bottom)) return false;
++    sorted_panel_mesh=false;
+     if (std::any_of(polys.begin(),polys.end(),[](const auto &p){ return p.flags&(G3_SHADOW|G3_ROWS); })) return false;
+ #ifdef VR_ENHANCED_GXM
+     enhanced_target=vr_enhanced_recording;
+@@ -449,7 +459,9 @@
+     prepared_target=parts.d3_target;
+     panel_polygons=gpu_polygons && prepared_target>=0;
+     original_grid=panel_polygons && cabinet_polygons;
+-    if (original_grid) shape.cabinet();
++    cabinet_surface=original_grid && !sorted_panel_mesh;
++    border_count=0;
++    if (cabinet_surface) shape.cabinet();
+     else shape.set(wide,fit);
+     bool mesh_ready=false;
+ #ifdef VR_ENHANCED_GXM
+@@ -478,7 +490,7 @@
+     const int black=ink_row(0xff000000,false);
+     if (black<0) return false;
+     const float bar=(black+0.5f)/atlas_height;
+-    rectangle(v,0,0,original_grid?width:960,original_grid?height:544,0.0625f,bar,0.0625f,bar);
++    rectangle(v,0,0,cabinet_surface?width:960,cabinet_surface?height:544,0.0625f,bar,0.0625f,bar);
+     std::array<bool,model1::TEX_COUNT> uploaded{};
+     constexpr float bias=1.0f/2048;
+     for (size_t i=0;i<parts.ops.size();++i) {
+@@ -511,7 +523,16 @@
+     if (original_grid) {
+         if (display_layers.size()+3>rectangles) return false;
+         display_blit=v+(display_layers.size()+1)*4;
+-        screen_rectangles(display_blit,black,wide,fit);
++        if (cabinet_surface) screen_rectangles(display_blit,black,wide,fit);
++        else if (shape.left || shape.top) {
++            // Full-view faces may extend beyond the cabinet viewport. Mask
++            // the two bars precisely, including the two-pixel widescreen bars.
++            const bool sides=shape.left!=0;
++            const float edge=sides ? float(shape.left) : float(shape.top);
++            rectangle(display_blit,0,0,sides?edge:960,sides?544:edge,0.0625f,bar,0.0625f,bar);
++            rectangle(display_blit+4,sides?960-edge:0,sides?0:544-edge,960,544,0.0625f,bar,0.0625f,bar);
++            border_count=2;
++        }
+     }
+     display_out=output_surface();
+     if (!display_out) return false;
+--- a/native/arcade/vita_enhanced_mesh.inc
++++ b/native/arcade/vita_enhanced_mesh.inc
+@@ -22,6 +22,14 @@
+ unsigned enhanced_slot=0;
+ bool enhanced_target=false;
+ struct ScreenPoint { float x,y; };
++// The producer owns this transform. Vertices and checker coverage enter the
++// mapped ring in panel pixels, after clipping in the cabinet's coordinates.
++ScreenPoint panel_scale{1,1}, panel_origin{};
++Vertex panel_vertex(ScreenPoint p,bool checker,float ink) const {
++    const float x=p.x*panel_scale.x+panel_origin.x;
++    const float y=p.y*panel_scale.y+panel_origin.y;
++    return {x,y,checker ? (x+y-0.5f)/atlas_width : 0.5f/atlas_width,ink};
++}
+ 
+ // A cabinet list may use a sub-viewport. Clip against its inclusive bounds
+ // before triangulating. The GPU clips full-screen geometry to the render target.
+@@ -60,7 +68,7 @@
+     return count;
+ }
+ 
+-template<class Writer>
++template<bool Panel=false,class Writer>
+ bool emit_enhanced_quad(const gpu3d_poly &poly,EnhancedSlot &slot,Writer &writer) {
+     std::array<ScreenPoint,12> points;
+     int count=clip_enhanced(poly,points);
+@@ -71,6 +79,7 @@
+     if (row<0) return false;
+     const float ink=(row+0.5f)/atlas_height;
+     const auto vertex=[&](ScreenPoint p)->Vertex {
++        if constexpr (Panel) return panel_vertex(p,checker,ink);
+         return {p.x,p.y,checker ? (p.x+p.y-0.5f)/atlas_width : 0.5f/atlas_width,ink};
+     };
+     for (int k=1;k+1<count;k+=2) {
+@@ -132,8 +141,8 @@
+             ScreenPoint corners[4];
+             bool inside=true;
+             for (unsigned k=0;k<4;++k) {
+-                const auto &s=face.p[k]->s;
+-                corners[k]={float(s.x),float(s.y)};
++                const auto &point=*face.p[k];
++                corners[k]={point.fx,point.fy};
+                 if (!full_view && !(corners[k].x>=batch.x1 && corners[k].x<=batch.x2+1 &&
+                                     corners[k].y>=batch.y1 && corners[k].y<=batch.y2+1)) inside=false;
+             }
+@@ -145,8 +154,7 @@
+                 auto *out=writer.next_quad();
+                 // Same fan diagonal and checker phase as the clipped emitter.
+                 for (unsigned k : {1u,2u,0u,3u}) {
+-                    const auto p=corners[k];
+-                    *out++={p.x,p.y,checker ? (p.x+p.y-0.5f)/atlas_width : 0.5f/atlas_width,ink};
++                    *out++=panel_vertex(corners[k],checker,ink);
+                 }
+                 ++slot.quads;
+                 continue;
+@@ -156,7 +164,7 @@
+             poly.colour=uint32_t(colour)&0xffffff;
+             poly.flags=checker ? G3_CHECKER : 0;
+             for (unsigned k=0;k<4;++k) { poly.x[k]=corners[k].x; poly.y[k]=corners[k].y; }
+-            if (!emit_enhanced_quad(poly,slot,writer)) return false;
++            if (!emit_enhanced_quad<true>(poly,slot,writer)) return false;
+         }
+     }
+     writer.flush();
+--- a/native/arcade/vita_scanout_mesh.h
++++ b/native/arcade/vita_scanout_mesh.h
+@@ -16,10 +16,15 @@
+         for (int i=0;i<=496;++i) x[i]=i;
+         for (int i=0;i<=384;++i) y[i]=i;
+     }
++    struct Bounds { int columns,rows,left,top; };
++    static Bounds bounds(bool wide,bool fit) {
++        const int w=wide ? 960 : 726, h=wide && !fit ? 540 : 544;
++        return {w,h,(960-w)/2,(544-h)/2};
++    }
+     void set(bool wide,bool fit) {
+-        const int w=wide ? 960 : 726, h=wide && !fit ? 540 : 544;
++        const auto [w,h,l,t]=bounds(wide,fit);
+         if (w==columns && h==rows) return;
+-        columns=w; rows=h; left=(960-w)/2; top=(544-h)/2;
++        columns=w; rows=h; left=l; top=t;
+         auto align=[](int source,int dest,int size) {
+             return (2*source*dest+size-1)/(2*size);
+         };

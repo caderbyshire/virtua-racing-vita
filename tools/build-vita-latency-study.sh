@@ -41,6 +41,9 @@ patch --batch --fuzz=0 -d "$source_dir" -p1 < "$project/reference/studies/vita-l
 if [ "${VR_LINKED_FIELD:-0}" = 1 ]; then
     patch --batch --fuzz=0 -d "$source_dir" -p1 < "$project/reference/studies/vita-remote-playout.patch"
     patch --batch --fuzz=0 -d "$source_dir" -p1 < "$project/reference/studies/vita-linked-field.patch"
+    if [ "${VR_PLAYABLE_ONLY:-OFF}" = ON ]; then
+        patch --batch --fuzz=0 -d "$source_dir" -p1 < "$project/reference/studies/vita-panel-resolution.patch"
+    fi
 fi
 cmake -S "$source_dir/native/arcade" -B "$output/build" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" -DCMAKE_BUILD_TYPE=Release \

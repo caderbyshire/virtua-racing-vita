@@ -1,6 +1,14 @@
-# Virtua Racing Linked · 00.97 RC1
+# Virtua Racing Linked · 00.97 RC2
 
 Build the original Model 1 arcade racer for your Vita using your own authorised vr.zip and model1io.zip. The public download contains the source and tools. The click-to-build kits generate one personal VPK containing the matching arcade data. Install this file in VitaShell or Vita3K. [Build instructions](BUILDING.md) · [Illustrated driver’s manual](MANUAL.html)
+
+## RC2 · Sharper Enhanced GXM graphics
+
+Select **Enhanced GXM 60** under **Display → Picture**. The Vita draws the cars and track directly onto its 960 × 544 display surface, using fractional polygon coordinates and the selected screen shape. This gives road markings and distant cars finer edges and preserves the arcade camera framing.
+
+On the same OLED Vita, two manual Big Forest runs used arcade car detail and draw distance. Across 600 driving intervals the installed RC1 revision 2 averaged 58.91 FPS and the RC2 renderer averaged 58.76 FPS. The grid averaged 58.60 FPS and 59.15 FPS respectively. The software replay checks matched all 18,963 pictures and 16,521,753 stereo sample frames across the three courses. A Vita3K host running the RC2 renderer and seven PC guests also completed a Big Forest flying lap with simulated delay and packet loss.
+
+Extract the RC2 builder in a fresh folder, add your own two arcade ZIPs to **roms**, and run **Build for Vita**. Install the resulting **vr-linked-racing.vpk** over the previous copy using VitaShell. The game uses the same title ID, control settings and Race Room protocol.
 
 ## RC1 revision 3 · Linked results freeze
 
