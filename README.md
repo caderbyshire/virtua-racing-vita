@@ -8,7 +8,7 @@ A native PS Vita port of Sega AM2’s 1992 Model 1 arcade racer. Your computer t
 
 | Big Forest | Bay Bridge | Acropolis |
 |:---:|:---:|:---:|
-| [![Big Forest gameplay](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-linked-rc1-big-forest.png)](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-linked-rc1-big-forest.png) | [![Bay Bridge gameplay](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-linked-rc1-bay-bridge.png)](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-linked-rc1-bay-bridge.png) | [![Acropolis gameplay](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-linked-rc1-acropolis.png)](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-linked-rc1-acropolis.png) |
+| [![Big Forest gameplay](release/vita/screenshots/vr-linked-rc1-big-forest.png)](release/vita/screenshots/vr-linked-rc1-big-forest.png) | [![Bay Bridge gameplay](release/vita/screenshots/vr-linked-rc1-bay-bridge.png)](release/vita/screenshots/vr-linked-rc1-bay-bridge.png) | [![Acropolis gameplay](release/vita/screenshots/vr-linked-rc1-acropolis.png)](release/vita/screenshots/vr-linked-rc1-acropolis.png) |
 
 - Race solo or link **2–8 racers** on local Wi-Fi or through a reachable internet host. A dedicated PC or Android Race Room leaves all eight seats available.
 - Choose **Locked 30**, **Unlocked** or **Enhanced GXM**. Enhanced GXM targets 60 FPS. Busy grids can run below that target.
