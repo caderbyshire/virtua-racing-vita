@@ -14,7 +14,7 @@ A native PS Vita port of Sega AM2’s 1992 Model 1 arcade racer. Your computer t
 - Choose **Locked 30**, **Unlocked** or **Enhanced GXM**. Enhanced GXM targets 60 FPS. Busy grids can run below that target.
 - Drive with the original cabinet cameras, stereo sound and fully configurable controls.
 
-**Build your copy.** Extract the [Windows builder](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1-r3/vr-vita-builder-windows-r3.zip) or [Linux builder](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1-r3/vr-vita-builder-linux-r3.tar.gz). Put your own authorised `vr.zip` and `model1io.zip` in **roms** and double-click **Build for Vita**. Copy the single VPK to your Vita and install it with VitaShell. [Build and install guide](BUILDING.md) · [Driver’s manual (PDF)](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/VR-Linked-Drivers-Manual-builder.pdf) · [Host a Race Room](native/race-room/README.md)
+**Build your copy.** Extract the [Windows builder](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1-r3/vr-vita-builder-windows-r3.zip) or [Linux builder](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1-r3/vr-vita-builder-linux-r3.tar.gz). Put your own authorised `vr.zip` and `model1io.zip` in **roms** and double-click **Build for Vita**. Copy the single VPK to your Vita and install it with VitaShell. [Build and install guide](BUILDING.md) · [Driver’s manual (PDF)](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/VR-Linked-Drivers-Manual-builder.pdf) · [Download Race Room 0.3 for Windows, Linux or Android](https://github.com/caderbyshire/virtua-racing-vita/releases/tag/race-room-v0.3) · [Race Room setup](native/race-room/README.md)
 
 ## Development
 
@@ -28,7 +28,7 @@ The upstream Model 1 project supplies the machine model, static recompilation an
 
 - An OLED Vita hosted races with two through eight total cars against PC guests. Flying-lap presentation averaged 53.18 FPS at two, 51.59 at four and 44.47 at eight. The slowest measured 0.75-second window at eight was 29.30 FPS. The eight-car field spread out near the finish.
 - Across three recorded courses the software replay matched 18,963 reference pictures, 16,521,753 stereo sample frames and 19,800 driving/input states. These checks cover the recorded routes; hardware triangle rendering and every possible collision are separate questions.
-- A Vita3K cabinet and seven PC racers completed a lap through a test relay under simulated delay and loss. The Android Race Room was exercised in an Android emulator. Real phone hotspots, mobile networks and future public clients need their own tests.
+- A Vita3K cabinet and seven PC racers completed a lap through a test relay under simulated delay and loss. The Android Race Room was exercised in an Android emulator. A physical Vita on a phone hotspot joined a home PC Race Room over the internet. Hosting on a phone over mobile data and future public clients need their own tests.
 
 ## Compatibility
 

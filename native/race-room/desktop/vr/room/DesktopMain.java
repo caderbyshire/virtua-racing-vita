@@ -4,8 +4,7 @@ import java.awt.*;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.IOException;
-import java.net.*;
-import java.util.Collections;
+import java.net.URI;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 
@@ -17,8 +16,11 @@ public final class DesktopMain {
     private final JButton start = new JButton("Start race");
     private final JButton close = new JButton("Close room");
     private final JLabel status = new JLabel("Room closed");
-    private final JTextArea join = new JTextArea(3, 38);
+    private final JTextArea join = new JTextArea(2, 42);
+    private final JButton lookup = new JButton(RoomAddresses.LOOKUP);
+    private final JTextArea internet = new JTextArea(5, 42);
     private RaceRoom active;
+    private boolean lookingUp;
 
     public static void main(String[] args) throws Exception {
         if (args.length > 0 || GraphicsEnvironment.isHeadless()) {
@@ -42,10 +44,28 @@ public final class DesktopMain {
         join.setLineWrap(true);
         join.setWrapStyleWord(true);
         join.setOpaque(false);
-        content.add(settings); content.add(buttons); content.add(status); content.add(join);
+        internet.setEditable(false);
+        internet.setLineWrap(true);
+        internet.setWrapStyleWord(true);
+        internet.setOpaque(false);
+        content.add(settings); content.add(buttons); content.add(status);
+        content.add(new JLabel("Local Wi-Fi · same network")); content.add(join);
+        content.add(new JLabel("Internet · players on another network"));
+        JTextArea warning = new JTextArea(RoomAddresses.SHARING, 4, 42);
+        warning.setEditable(false); warning.setOpaque(false);
+        warning.setLineWrap(true); warning.setWrapStyleWord(true);
+        content.add(warning);
+        content.add(lookup); content.add(internet);
+        JPanel hosts = new JPanel(new FlowLayout(FlowLayout.LEADING));
+        hosts.add(new JLabel("Server hosting"));
+        hosts.add(hostLink(RoomAddresses.FREE_HOST, RoomAddresses.FREE_HOST_URL));
+        hosts.add(hostLink(RoomAddresses.PAID_HOST, RoomAddresses.PAID_HOST_URL));
+        content.add(hosts);
+        for (Component child : content.getComponents()) ((JComponent)child).setAlignmentX(Component.LEFT_ALIGNMENT);
         open.addActionListener(e -> openRoom());
         start.addActionListener(e -> { if (active != null) active.startRace(); });
         close.addActionListener(e -> closeRoom());
+        lookup.addActionListener(e -> lookupInternet());
         Timer timer = new Timer(300, e -> refresh());
         window.addWindowListener(new WindowAdapter() {
             @Override public void windowClosing(WindowEvent e) { timer.stop(); closeRoom(); }
@@ -57,13 +77,34 @@ public final class DesktopMain {
         timer.start();
     }
 
+    private JButton hostLink(String label, String url) {
+        JButton button = new JButton(label);
+        button.addActionListener(e -> {
+            try {
+                if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+                    Desktop.getDesktop().browse(URI.create(url));
+                } else if (System.getProperty("os.name").equals("Linux")) {
+                    new ProcessBuilder("xdg-open", url).start();
+                } else {
+                    throw new UnsupportedOperationException();
+                }
+            } catch (IOException | UnsupportedOperationException | SecurityException ex) {
+                JTextField address = new JTextField(url);
+                address.setEditable(false); address.selectAll();
+                JOptionPane.showMessageDialog(window, address, "Copy this link into your browser", JOptionPane.INFORMATION_MESSAGE);
+            }
+        });
+        return button;
+    }
+
     private void openRoom() {
         String title = RaceRoom.title(name.getText());
         try {
             RaceRoom room = new RaceRoom(19793, (Integer)seats.getValue(), title);
             active = room;
             name.setText(title);
-            join.setText("On your Vita, choose Local Wi-Fi and join " + title + ".\n" + addresses(room.port()));
+            join.setText("Choose Multiplayer → Local Wi-Fi and join " + title + ".\n" + RoomAddresses.local(room.port()));
+            internet.setText(RoomAddresses.DESCRIPTION);
             Thread worker = new Thread(() -> {
                 try { room.run(); }
                 catch (IOException ex) { SwingUtilities.invokeLater(() -> {
@@ -77,30 +118,30 @@ public final class DesktopMain {
         refresh();
     }
 
-    private static String addresses(int port) {
-        StringBuilder result = new StringBuilder();
-        try {
-            for (NetworkInterface iface : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                if (!iface.isUp() || iface.isLoopback()) continue;
-                for (InetAddress ip : Collections.list(iface.getInetAddresses())) {
-                    if (ip instanceof Inet4Address) {
-                        if (result.length() > 0) result.append(", ");
-                        result.append(ip.getHostAddress()).append(':').append(port);
-                    }
-                }
-            }
-        } catch (SocketException ignored) { }
-        return result.length() == 0 ? "" : "Local address: " + result;
+    private void lookupInternet() {
+        RaceRoom room = active;
+        if (room == null || lookingUp) return;
+        lookingUp = true;
+        internet.setText(RoomAddresses.CHECKING);
+        refresh();
+        RoomAddresses.lookup(room.port(), result -> SwingUtilities.invokeLater(() -> {
+            if (active != room) return;
+            lookingUp = false;
+            internet.setText(result);
+            refresh();
+        }));
     }
 
     private void closeRoom() {
         if (active != null) active.close();
-        active = null; status.setText("Room closed"); join.setText(""); refresh();
+        active = null; lookingUp = false;
+        status.setText("Room closed"); join.setText(""); internet.setText(""); refresh();
     }
 
     private void refresh() {
         boolean idle = active == null;
         open.setEnabled(idle); name.setEnabled(idle); seats.setEnabled(idle);
+        lookup.setEnabled(!idle && !lookingUp);
         close.setEnabled(!idle); start.setEnabled(!idle && active.canStart());
         if (!idle) status.setText(active.status());
     }

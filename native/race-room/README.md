@@ -4,18 +4,28 @@ The room runs on a PC or Android phone and gives all eight Model 1 seats to race
 
 ## Host on local Wi-Fi
 
-1. Download **[Windows Race Room](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-race-room-windows.zip)**, **[Linux Race Room](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-race-room-linux.tar.gz)** or the **[Android APK](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-race-room-android.apk)** from RC1. The host needs no game ROMs.
+1. Download **[Windows Race Room](https://github.com/caderbyshire/virtua-racing-vita/releases/download/race-room-v0.3/vr-race-room-windows.zip)**, **[Linux Race Room](https://github.com/caderbyshire/virtua-racing-vita/releases/download/race-room-v0.3/vr-race-room-linux.tar.gz)** or the **[Android APK](https://github.com/caderbyshire/virtua-racing-vita/releases/download/race-room-v0.3/vr-race-room-android.apk)** from Race Room 0.3. The host needs no game ROMs.
 2. On Windows or Linux, extract the archive and double-click **Open Race Room**. The first launch downloads a private, verified Java runtime from Eclipse Adoptium and needs internet access. On Android 8 or newer, install the APK, open **VR Race Room**, and allow installation from your chosen download app if Android asks.
 3. Choose a room name and 2–8 seats, then press **Open race room**. If Windows asks about firewall access, allow your **private network**. On each Vita, choose **Multiplayer → Local Wi-Fi** and join the room by its name. The first racer must use a room-enabled client such as RC1.
 4. Press **Start race** once at least two racers are ready, or wait for a full ready grid to start automatically. **Close room** finishes hosting.
 
-The PC downloads are for 64-bit Intel or AMD computers. For a headless PC with Java 8 or later, run `java -jar vr-race-room.jar 8 19793 "FRIDAY GP"`. Press Enter to start early or Ctrl+C to close. The optional standalone JAR also opens the desktop controls on a graphical computer with Java installed.
+The PC downloads are for 64-bit Intel or AMD computers. For a headless PC with Java 8 or later, run `java -jar vr-race-room.jar 8 19793 "FRIDAY GP"`. Press Enter to start early or Ctrl+C to close. The [standalone JAR](https://github.com/caderbyshire/virtua-racing-vita/releases/download/race-room-v0.3/vr-race-room.jar) also opens the desktop controls on a graphical computer with Java installed.
 
 **Android updates.** The public app is signed by Craig Derbyshire. Its certificate SHA-256 is `e7df75ad4c9b0c2311ce1c4031cf3d99e07e13dc83835818ea7f2d5f6c684cdd`. If you installed a privately debug-signed Race Room, Android requires removing that test app before installing the public one.
 
 ## Internet races
 
-Use **Join by address** with the host’s reachable IPv4 address and UDP port 19793. The address shown by the app is for the local network. A home router may need to forward UDP 19793 to the host. A mobile carrier may block incoming connections. On the same Wi-Fi, players can join by name.
+Only share your home IP address with people you love and trust. You share it at your own risk. For public races, you can give out a hosted server’s address and join as a player yourself.
+
+Open the room on your PC or Android device. For players on your Wi-Fi, use **Multiplayer → Local Wi-Fi** and join by room name. For a friend elsewhere, or a Vita on a phone hotspot, select **Show internet address** in the host app. This contacts ipify.org over HTTPS to look up the public IPv4 address. On the remote Vita, choose **Multiplayer → Internet** and enter the address and port shown, including the colon.
+
+For a home-hosted room, forward **UDP 19793** on the home router to the PC or Android host’s **Local Wi-Fi** address, and allow that port through the host firewall. The displayed internet address assumes the same external port. If you forwarded a different external port, share that port instead. Test from another network to confirm the room is reachable. If your provider uses carrier-grade NAT or the host is behind a VPN, use a reachable host or gateway. You can keep playing locally if the address lookup is unavailable.
+
+### Host a public race on a server
+
+1. Choose a Linux virtual machine with a public IPv4 address. Oracle offers Always Free compute where capacity is available. DigitalOcean offers paid Basic Droplets. Both links open the provider’s own site. [Oracle Cloud Free Tier](https://www.oracle.com/cloud/free/) · [DigitalOcean Droplet pricing](https://www.digitalocean.com/pricing/droplets)
+2. Install Java 8 or newer on the server and copy `vr-race-room.jar` there. Allow inbound **UDP 19793** in the provider’s network settings and the server’s firewall.
+3. On the server, run `java -jar vr-race-room.jar 8 19793 "FRIDAY GP"` and keep it running during the race. Everyone, including you, chooses **Multiplayer → Internet** and enters the **server’s public IPv4 address** followed by `:19793`. Your home router needs no port forward for this setup.
 
 ## Use the same phone for tethering and hosting
 
