@@ -11,6 +11,8 @@ The room runs on a PC or Android phone and gives all eight Model 1 seats to race
 
 The PC downloads are for 64-bit Intel or AMD computers. For a headless PC with Java 8 or later, run `java -jar vr-race-room.jar 8 19793 "FRIDAY GP"`. Press Enter to start early or Ctrl+C to close. The optional standalone JAR also opens the desktop controls on a graphical computer with Java installed.
 
+**Android updates.** The public app is signed by Craig Derbyshire. Its certificate SHA-256 is `e7df75ad4c9b0c2311ce1c4031cf3d99e07e13dc83835818ea7f2d5f6c684cdd`. If you installed a privately debug-signed Race Room, Android requires removing that test app before installing the public one.
+
 ## Internet races
 
 Use **Join by address** with the host’s reachable IPv4 address and UDP port 19793. The address shown by the app is for the local network. A home router may need to forward UDP 19793 to the host. A mobile carrier may block incoming connections. On the same Wi-Fi, players can join by name.

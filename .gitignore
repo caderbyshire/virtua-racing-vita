@@ -13,3 +13,6 @@ __pycache__/
 *.zip
 *.core
 *.keystore
+*.p12
+*.jks
+*.apk
