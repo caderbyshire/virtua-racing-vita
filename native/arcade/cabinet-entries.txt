@@ -32,3 +32,8 @@ edge fe388a fe3897
 entry fc206e
 entry fc209c
 entry fc20ef
+# Linked attract sequence, also reached after results. Each callback installs
+# the next at 40DF20 until the last one clears the slot.
+entry fc213d
+entry fc216b
+entry fc21d2

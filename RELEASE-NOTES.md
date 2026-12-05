@@ -2,6 +2,16 @@
 
 Build the original Model 1 arcade racer for your Vita using your own authorised vr.zip and model1io.zip. The public download contains the source and tools. The click-to-build kits generate one personal VPK containing the matching arcade data. Install this file in VitaShell or Vita3K. [Build instructions](BUILDING.md) · [Illustrated driver’s manual](MANUAL.html)
 
+## RC1 revision 3 · Linked results freeze
+
+A linked cabinet could freeze after the results screen when the arcade program returned to its demo. Revision 3 includes the three missing V60 callbacks for this sequence. A linked Vita3K race reached the results and returned to the demo. The callbacks also matched the V60 interpreter through all 131 calls. The three-course software replay with the hotfix V60 code matched all 18,963 pictures and 16,521,753 stereo sample frames byte-for-byte.
+
+To update, extract the revision 3 builder into a fresh folder, put your own `vr.zip` and `model1io.zip` in `roms`, then run **Build for Vita**. Install the resulting `vr-linked-racing.vpk` over RC1 in VitaShell. You can keep your existing Race Room.
+
+Blue flicker was also seen in the PC Vita3K Vulkan window after a linked race. That display issue remains open.
+
+## RC1 features
+
 - **Three display modes:** Locked 30, Unlocked and Enhanced GXM 60. Busy packs can run below target. The software path is the picture comparison reference.
 - **Two to eight racers:** On shared Wi-Fi, create a room on one Vita and select its name on another. A room with eight places can start with two. Choose your racer and room names in Multiplayer.
 - **Internet by address:** Connect to a reachable compatible host. A separate Windows/Linux Java or Android Race Room can forward game traffic and leave every driving seat available. RC1 supports IPv4 and a UDP port. The dedicated room defaults to 19793.
