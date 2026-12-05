@@ -4,6 +4,8 @@ Build the original Model 1 arcade racer for your Vita using your own authorised 
 
 ## RC2 · Sharper Enhanced GXM graphics
 
+With RC2, the PS Vita port is feature-complete. Future Vita updates will focus on bug fixes.
+
 Select **Enhanced GXM 60** under **Display → Picture**. The Vita draws the cars and track directly onto its 960 × 544 display surface, using fractional polygon coordinates and the selected screen shape. This gives road markings and distant cars finer edges and preserves the arcade camera framing.
 
 On the same OLED Vita, two manual Big Forest runs used arcade car detail and draw distance. Across 600 driving intervals the installed RC1 revision 2 averaged 58.91 FPS and the RC2 renderer averaged 58.76 FPS. The grid averaged 58.60 FPS and 59.15 FPS respectively. The software replay checks matched all 18,963 pictures and 16,521,753 stereo sample frames across the three courses. In a separate test, a Vita3K host and seven PC guests completed a Big Forest flying lap with 50–70 ms simulated delay per leg and 2% packet loss. Over a matched section of that lap, RC1 revision 3 averaged 59.6 FPS and RC2 averaged 49.3 FPS. Vita3K used the PC’s software OpenGL renderer. Physical eight-player performance for RC2 still needs measurement. [Previous Vita builder](https://github.com/caderbyshire/virtua-racing-vita/releases/tag/v00.97-rc1-r3)

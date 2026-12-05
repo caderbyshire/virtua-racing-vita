@@ -6,6 +6,8 @@
 
 A native PS Vita port of Sega AM2’s 1992 Model 1 arcade racer. Your computer translates your own arcade dump into ARM code for the handheld.
 
+With RC2, the PS Vita port is feature-complete. Future Vita updates will focus on bug fixes.
+
 | Big Forest | Bay Bridge | Acropolis |
 |:---:|:---:|:---:|
 | [![Big Forest gameplay](release/vita/screenshots/vr-linked-rc1-big-forest.png)](release/vita/screenshots/vr-linked-rc1-big-forest.png) | [![Bay Bridge gameplay](release/vita/screenshots/vr-linked-rc1-bay-bridge.png)](release/vita/screenshots/vr-linked-rc1-bay-bridge.png) | [![Acropolis gameplay](release/vita/screenshots/vr-linked-rc1-acropolis.png)](release/vita/screenshots/vr-linked-rc1-acropolis.png) |
