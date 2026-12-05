@@ -34,7 +34,9 @@ mkdir -p builds
 exec 9>builds/.builder.lock
 flock -n 9 || { echo 'A build is already running for this kit.'; exit 1; }
 log="$kit/builds/build.log"
-exec > >(tee "$log") 2>&1
+: > "$log"
+exec 3>&1
+exec > >(tee -a "$log") 2>&1
 printf 'Found both arcade ZIPs. They stay on this PC.\n'
 
 required=(cc c++ make clang clang++ cmake ninja git patch python3 pkg-config curl wget zip unzip bzip2 xz)
@@ -79,7 +81,10 @@ mkdir -p -m 700 "$cache"
 mkdir -p "$cache/tmp"
 export TMPDIR="$cache/tmp"
 exec 8>"$cache/installation.lock"
-flock 8
+if ! flock -n 8; then
+    echo 'Waiting for another builder to finish setting up the compiler.'
+    flock 8
+fi
 export VITASDK=${VITASDK:-"$cache/vitasdk"}
 if [[ ! -x $VITASDK/bin/arm-vita-eabi-g++ ]]; then
     if [[ -e $VITASDK ]]; then echo "VitaSDK is incomplete at $VITASDK. See BUILDING.md."; exit 1; fi
@@ -106,14 +111,32 @@ read -r key _ < <(sha256sum "$archive")
 work="$cache/jobs/$key"
 mkdir -p "$work"
 exec 7>"$work/job.lock"
-flock 7
+if ! flock -n 7; then
+    echo 'Another window is building this same game. Waiting for its result.'
+    flock 7
+fi
 if [[ ! -e $work/.inputs-ready ]]; then
     tar --no-same-owner --touch -xf "$archive" -C "$work"
     find "$work/tools" -name '*.sh' -exec chmod u+x {} +
     touch "$work/.inputs-ready"
 fi
-echo 'Building your game. Some steps can stay on one line for several minutes.'
-(cd "$work" && ./tools/build-linked-release.sh)
+echo 'Building your game. Keep this window open until it says Ready for VitaShell.'
+show_progress() {
+    local line
+    while IFS= read -r line || [[ -n $line ]]; do
+        if [[ $line == '[Vita] '* ]]; then
+            printf '%s\n' "${line#\[Vita\] }"
+        elif [[ $line =~ ^\[([0-9]+)/([0-9]+)\] ]]; then
+            printf 'Building the Vita game: %s of %s steps finished.\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+        fi
+    done
+}
+if ! (cd "$work" && VR_BUILD_PROGRESS=1 ./tools/build-linked-release.sh) 2>&1 |
+    tee -a "$log" | show_progress >&3; then
+    printf '\nLast messages from the build:\n' >&3
+    tail -n 12 -- "$log" >&3
+    exit 1
+fi
 
 out="$kit/builds/Vita transfer"
 result="$work/builds/Vita transfer"

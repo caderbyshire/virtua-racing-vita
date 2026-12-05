@@ -11,6 +11,7 @@ export VITASDK=${VITASDK:-/usr/local/vitasdk}
 export PATH="$VITASDK/bin:$PATH"
 test -x "$VITASDK/bin/arm-vita-eabi-g++" || { echo "Set VITASDK to the installed VitaSDK directory." >&2; exit 1; }
 if [ ! -d "$ref/.git" ]; then
+    echo '[Vita] Downloading the arcade build tools.'
     mkdir -p reference
     git clone --no-checkout https://github.com/svera/model1-recomps.git "$ref"
     git -C "$ref" checkout --detach "$commit"
@@ -27,7 +28,9 @@ sh tools/release-magick.sh -background none release/vita/launch-art.svg -resize 
 export VR_MENU_BACKGROUND="$root/release/vita/launch-art.svg"
 # All cabinets and the standalone room use the upstream game fingerprint from this pinned release.
 export M1_VERSION=v0.9.3 M1_COMMIT=557d632
+echo '[Vita] Preparing the arcade program. On the first build, six driving checks will run.'
 tools/build-arcade-vita.sh --prepare-linked
+echo '[Vita] Preparing and compiling the Vita game.'
 # Reuse the private build only for identical sources, inputs and compiler.
 key=$({ find native tools reference/studies -type f ! -path '*/__pycache__/*' -print0 | sort -z | xargs -0 sha256sum
         sha256sum roms/*.zip reference/*.patch release/vita/launch-art.svg release/vita/title-screen.png
@@ -40,6 +43,7 @@ else
     VR_LINKED_FIELD=1 VR_PLAYABLE_ONLY=ON tools/build-vita-latency-study.sh "$study"
 fi
 out="builds/Vita transfer"
+echo '[Vita] Finishing your VPK.'
 mkdir -p "$out"
 install -m 644 "$study/build/vr-linked-racing.vpk" "$out/vr-linked-racing.vpk.new"
 mv -f "$out/vr-linked-racing.vpk.new" "$out/vr-linked-racing.vpk"
