@@ -14,7 +14,7 @@ A native PS Vita port of Sega AM2’s 1992 Model 1 arcade racer. Your computer t
 - Choose **Locked 30**, **Unlocked** or **Enhanced GXM**. Enhanced GXM targets 60 FPS. Busy grids can run below that target.
 - Drive with the original cabinet cameras, stereo sound and fully configurable controls.
 
-**Start here.** Download the RC1 source kit and follow the build guide to make your personal copy from your own authorised `vr.zip` and `model1io.zip`. The illustrated driver’s manual covers installation, controls, display modes and multiplayer. You can read the PDF on your phone or open `MANUAL.html` from the extracted kit while you play. [RC1 downloads](https://github.com/caderbyshire/virtua-racing-vita/releases/tag/v00.97-rc1) · [Build guide](BUILDING.md) · [Driver’s manual (PDF)](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/VR-Linked-Drivers-Manual.pdf) · [Credits and licences](CREDITS.md)
+**Build your copy.** Extract the [Windows builder](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-vita-builder-windows.zip) or [Linux builder](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-vita-builder-linux.tar.gz). Put your own authorised `vr.zip` and `model1io.zip` in **roms** and double-click **Build for Vita**. Copy the single VPK to your Vita and install it with VitaShell. [Build and install guide](BUILDING.md) · [Illustrated driver’s manual](MANUAL.html) · [Host a Race Room](native/race-room/README.md)
 
 ## Development
 

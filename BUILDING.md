@@ -1,8 +1,21 @@
-# Build your own Vita copy
+# Build your Vita game
 
-The release kit builds a Vita VPK on your own computer. You need your own authorised **vr.zip** arcade archive and **model1io.zip** I/O-board archive. They stay on your machine. The build checks the component ROM identities, translates the programs and prepares the audio and data locally. The first build also downloads the pinned upstream source.
+1. Download the **[Windows ZIP](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-vita-builder-windows.zip)** or **[Linux archive](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-vita-builder-linux.tar.gz)**. Right-click it and choose **Extract All** (Windows) or **Extract Here** (Linux). Open the extracted `vita-tools` folder.
+2. Open **roms**. Put your own authorised **vr.zip** and **model1io.zip** inside. Leave both files zipped.
+3. Back in **vita-tools**, double-click **Build for Vita**. Windows may show the name as `Build for Vita.cmd`. The first build downloads the compiler. If your PC needs extra tools, the builder asks before installing them. Some steps take several minutes.
+4. When **Vita transfer** opens, copy **vr-linked-racing.vpk** to your Vita using VitaShell USB or FTP. Select the VPK in VitaShell and press **✕** to install. Launch **Virtua Racing Linked**. All ten arcade data files are already inside your personal VPK. Vita3K users can install the same file with **File → Install .zip, .vpk**.
 
-## Windows 10 or 11
+**First launch on Windows.** On a 64-bit Intel or AMD PC with Windows 10/11, the builder uses Ubuntu through WSL 2. If prompted, approve the Windows installation, finish the Ubuntu username/password setup, restart if Windows asks, and open **Build for Vita** again. The Windows VPK build is awaiting a full run on a Windows PC with arcade data.
+
+**Linux.** The packaged button is for 64-bit Intel/AMD desktops. Automatic package installation supports Ubuntu, Debian, Arch and Omarchy. If the desktop asks whether to run the launcher, choose **Run**. To keep the buttons and sources together, extract the whole archive before launching it.
+
+**Finding the result.** Look in `vita-tools/builds/Vita transfer/`. If the build stops, the window shows the reason and the log is in `vita-tools/builds/build.log`. Fix the reported problem and open the same button again. Build inputs and the resulting VPK stay on your computer. Share the public builder with friends and keep your ROM archives and VPK private.
+
+Want to host a race? The [Race Room guide](native/race-room/README.md) has separate PC and Android downloads. Hosting requires no arcade files.
+
+## Manual build for developers
+
+### Windows 10 or 11
 
 Use **WSL 2 with Ubuntu** on an x86-64 PC. This uses the same Linux toolchain as the tested build. A Windows end-to-end run is pending.
 
@@ -17,7 +30,7 @@ cd vita-tools
 cp "/mnt/c/Users/YOURNAME/Downloads/vr.zip" "/mnt/c/Users/YOURNAME/Downloads/model1io.zip" roms/
 ```
 
-## Linux
+### Linux
 
 Extract the tarball in a user-writable directory, open a terminal in **vita-tools**, and place your two archives in **roms/**. For the commands below use a directory without spaces for the build tree. The Vita transfer output itself supports spaces.
 
@@ -28,33 +41,28 @@ sudo apt update
 sudo apt install build-essential clang cmake ninja-build git patch python3 pkg-config libfreetype6-dev zlib1g-dev imagemagick curl wget zip unzip bzip2 xz-utils
 ```
 
-Install the Linux VitaSDK and its **sdl3** target package. In a fresh terminal set the variables again, or add the two exports to your shell profile. A quick check for the target package is `find "$VITASDK" -iname SDL3Config.cmake`. [Official VitaSDK setup](https://vitasdk.org/) · [Vita SDL3 package](https://github.com/vitasdk/packages/tree/master/sdl3)
+On Arch Linux and Omarchy the equivalent command is:
 
 ```sh
-export VITASDK=/usr/local/vitasdk
+sudo pacman -S --needed base-devel clang cmake ninja git patch python pkgconf freetype2 zlib imagemagick curl wget zip unzip bzip2 xz
+```
+
+Install the Vita compiler and SDL3 for the Vita in this terminal. This example installs into your home folder. Keep the terminal open for the build. [VitaSDK installation guide](https://vitasdk.org/#installing)
+
+```sh
+export VITASDK="$HOME/vitasdk"
 export PATH="$VITASDK/bin:$PATH"
-# For a new installation, follow the VitaSDK bootstrap instructions first.
+git clone --depth 1 https://github.com/vitasdk/vdpm.git "$HOME/vdpm"
+"$HOME/vdpm/bootstrap-vitasdk.sh"
 vdpm install sdl3
 ```
 
-## Build and install
-
-From the extracted kit root run the following command. The native host tools run recorded cabinet scenarios during code generation and can spend several minutes on a single line. The ARM build follows. The default is four build workers. Use `JOBS=2` before the command if memory is limited.
+From the `vita-tools` folder, run:
 
 ```sh
 ./tools/build-linked-release.sh
 ```
 
-The script checks out Model 1 Recompilations at `557d63240b91b8768cd89f30f7039ed63053d61f`, applies the port changes and creates **builds/Vita transfer**. On Windows, open that output folder from Ubuntu with `explorer.exe "$(wslpath -w "$PWD/builds/Vita transfer")"`.
+The first build downloads Model 1 Recompilations at `557d63240b91b8768cd89f30f7039ed63053d61f`. The result is `builds/Vita transfer/vr-linked-racing.vpk`. This candidate uses title ID `VRRC00001` and keeps settings in `ux0:data/virtua-racing/`.
 
-1. In VitaShell, connect by USB or FTP. Copy **data/virtua-racing/arcade/** from the output into **ux0:data/virtua-racing/arcade/**. The ten files belong directly inside that directory.
-2. Copy **vr-linked-racing.vpk** to the Vita and install it in VitaShell. Launch **Virtua Racing Linked**. This candidate uses title ID **VRRC00001** and shares the existing settings directory with earlier builds.
-3. For Vita3K, install the same private VPK and put the same arcade directory into the emulator’s **ux0/data/virtua-racing/**. Use a Vita3K profile with the system software and fonts already installed.
-
-**Build troubleshooting.** A missing archive or bad ROM CRC identifies the input to check. A missing 93c45.bin refers to the factory EEPROM inside vr.zip. Failure to find SDL3 at CMake configure time usually means SDL3 was installed for the host instead of the Vita target. A startup identity mismatch calls for copying the VPK and the data folder from the same build. To retry after interruption, run the build command again.
-
-## Optional dedicated Race Room
-
-Java 8 or newer runs the desktop room on Windows or Linux. To build the JAR from the kit, point JAVA_HOME at a JDK 9 or newer and run `./tools/build-race-room.sh --pc-only` in Linux or WSL. With Android SDK platform 35 and Build Tools 35.0.0 installed, set ANDROID_HOME and run the same script without the flag to produce the Android APK. A local development APK is debug-signed; the maintainer can supply VR_ROOM_KEYSTORE to produce a release-signed APK. Neither host requires arcade data. [Race Room guide](native/race-room/README.md)
-
-Keep your ROMs, region files, sample banks, screenshots of the game, generated C++ and private VPK out of public uploads. Use the source archive for sharing this port. The release is provided as-is and offers no individual support.
+A missing `93c45.bin` refers to the factory EEPROM inside your own `vr.zip`. A missing SDL3 CMake package means the Vita target library needs installing. If the game reports an identity mismatch, rebuild and reinstall the complete VPK. See the [Race Room guide](native/race-room/README.md) for its developer build instructions.

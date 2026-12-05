@@ -35,6 +35,7 @@ void stop_cabinet_workers();
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/sysmem.h>
 #include <malloc.h>
+#include <sys/stat.h>
 #include <psp2/kernel/threadmgr/thread.h>
 #include <psp2/display.h>
 #include <psp2/power.h>
@@ -315,6 +316,8 @@ static bool take_benchmark_request(VRReferenceDrive &drive,bool &whole_race,bool
 
 int main(int argc,char **argv)
 {
+    mkdir("ux0:data", 0777);
+    mkdir("ux0:data/virtua-racing", 0777);
     bool test=false,compare=false,want_link=false,link_test=false,link_results=false,link_pack=false;
     bool wait_for_peer_entry=false;
     bool demo_test=false,compare_cpu=false,compare_results=false,compare_smooth=false;
@@ -562,7 +565,14 @@ int main(int argc,char **argv)
     if(SDL_InitSubSystem(SDL_INIT_AUDIO)) audio=SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&spec,nullptr,nullptr);
     bool audio_primed=false;
     if (audio) SDL_PauseAudioStreamDevice(audio);
-    auto regions=load_regions("ux0:data/virtua-racing/arcade",game::id{"vr"});
+#ifdef VR_BUNDLED_ARCADE
+    const std::string arcade_dir="app0:arcade";
+    const char *data_help="Rebuild and reinstall your personal VPK.";
+#else
+    const std::string arcade_dir="ux0:data/virtua-racing/arcade";
+    const char *data_help="Copy the arcade data supplied with this build.";
+#endif
+    auto regions=load_regions(arcade_dir,game::id{"vr"});
     struct ProgramRange {
         const char *name;
         std::vector<uint8_t> model1::regions::*region;
@@ -576,12 +586,12 @@ int main(int argc,char **argv)
         if (data.size()>=size_t(program.offset)+program.bytes &&
             SDL_crc32(0,data.data()+program.offset,program.bytes)==program.crc) continue;
         if (FILE *log=fopen(startup_path,"a")) {
-            fprintf(log,"The %s program differs from this Vita build. Copy its matching arcade data.\n",program.name);
+            fprintf(log,"The %s program differs from this Vita build. %s\n",program.name,data_help);
             fclose(log);
         }
         VitaMenu message(renderer);
         if (message.begin("ARCADE DATA")) {
-            message.text(36,191,"Copy the arcade data supplied with this build.",26);
+            message.text(36,191,data_help,26);
             message.text(36,233,std::string(program.name)+".bin",23);
             message.footer({{"Circle","Close"}});
             if (message.finish() && !scripted && !compare && !link_test) for (;;) {
@@ -611,7 +621,7 @@ int main(int argc,char **argv)
     machine->set_gpu3d_on(bool(gpu));
     if (test || compare) machine->m_gpu3d_check=compare ? 1 : 30;
 #endif
-    auto settings=load_file("ux0:data/virtua-racing/arcade/93c45.bin",game::id{"vr"});
+    auto settings=load_file(arcade_dir+"/93c45.bin",game::id{"vr"});
     uint16_t *eeprom=machine->eeprom_words();
     if (settings.size()!=128 || !eeprom) return 2;
     const bool interactive=!scripted && !compare && !link_test;

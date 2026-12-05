@@ -2,12 +2,18 @@
 
 The room runs on a PC or Android phone and gives all eight Model 1 seats to racers. Each cabinet sends its own link-board update to the room once. The room forwards the original bytes to the other racers. The first cabinet still runs the arcade master board and handles the original race coordination.
 
-## Start a room
+## Host on local Wi-Fi
 
-- **Android** — Install `vr-race-room.apk`, open **VR Race Room**, choose a room name and capacity (2–8), and tap **Open race room**. The app shows its local IPv4 addresses and keeps the room open while another app is in front. Tap **Start race** when at least two connected racers are ready or let it start when full. Tap **Close room** when finished.
-- **PC** — With Java 8 or later, run `java -jar vr-race-room.jar 8`. Replace `8` with the desired field size from 2 to 8. An optional second argument selects the UDP port. A third sets the advertised room name, for example `java -jar vr-race-room.jar 8 19793 "FRIDAY GP"`. Press Enter after two or more racers are ready to start early. Ctrl+C closes the room.
+1. Download **[Windows Race Room](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-race-room-windows.zip)**, **[Linux Race Room](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-race-room-linux.tar.gz)** or the **[Android APK](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-race-room-android.apk)** from RC1. The host needs no game ROMs.
+2. On Windows or Linux, extract the archive and double-click **Open Race Room**. The first launch downloads a private, verified Java runtime from Eclipse Adoptium and needs internet access. On Android 8 or newer, install the APK, open **VR Race Room**, and allow installation from your chosen download app if Android asks.
+3. Choose a room name and 2–8 seats, then press **Open race room**. If Windows asks about firewall access, allow your **private network**. On each Vita, choose **Multiplayer → Local Wi-Fi** and join the room by its name. The first racer must use a room-enabled client such as RC1.
+4. Press **Start race** once at least two racers are ready, or wait for a full ready grid to start automatically. **Close room** finishes hosting.
 
-Join first with the room-enabled Vita build **Virtua Racing Linked**, or a PC game built with the room-client patch. Existing compatible games can then fill the other seven seats. On one network, select **RACE ROOM** in the LAN browser. Across networks, use **Join by address** with the room's reachable IPv4 address and UDP port, normally 19793. The room starts automatically when full and ready. If the first cabinet leaves, the arcade link ends and the room opens a new grid.
+The PC downloads are for 64-bit Intel or AMD computers. For a headless PC with Java 8 or later, run `java -jar vr-race-room.jar 8 19793 "FRIDAY GP"`. Press Enter to start early or Ctrl+C to close. The optional standalone JAR also opens the desktop controls on a graphical computer with Java installed.
+
+## Internet races
+
+Use **Join by address** with the host’s reachable IPv4 address and UDP port 19793. The address shown by the app is for the local network. A home router may need to forward UDP 19793 to the host. A mobile carrier may block incoming connections. On the same Wi-Fi, players can join by name.
 
 ## Use the same phone for tethering and hosting
 

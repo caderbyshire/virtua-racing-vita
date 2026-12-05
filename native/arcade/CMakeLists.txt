@@ -248,6 +248,13 @@ set(VR_VPK_CONTENT
     ${VR_INPUT_REPLAY} ${GXM_LICENSE} FILE "${AUDIO_ASSETS}/pcm1.vra" audio/pcm1.vra "${AUDIO_ASSETS}/pcm2.vra" audio/pcm2.vra
          "${MENU_ASSETS}/body.fnt" menu/body.fnt "${MENU_ASSETS}/title.fnt" menu/title.fnt
          "${MENU_ASSETS}/backdrop.bmp" menu/backdrop.bmp "${ROOT}/assets/fonts/OFL.txt" menu/OFL.txt)
+if(VR_PLAYABLE_ONLY)
+    set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS VR_BUNDLED_ARCADE)
+    foreach(region maincpu copro_tables polygons sndcpu pcm1 pcm2 copro_data tgp_program ioboard)
+        list(APPEND VR_VPK_CONTENT FILE "${REGION_DIR}/${region}.bin" "arcade/${region}.bin")
+    endforeach()
+    list(APPEND VR_VPK_CONTENT FILE "${CMAKE_CURRENT_BINARY_DIR}/93c45.bin" arcade/93c45.bin)
+endif()
 # The VitaSDK macro appends flags in its caller's scope.
 function(vr_package target id name)
     vita_create_vpk(${target} ${id} vr-arcade.self VERSION ${ARCADE_VERSION} NAME "${name}" ${VR_VPK_CONTENT} ${ARGN})

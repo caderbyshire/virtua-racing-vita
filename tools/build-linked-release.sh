@@ -40,10 +40,7 @@ else
     VR_LINKED_FIELD=1 VR_PLAYABLE_ONLY=ON tools/build-vita-latency-study.sh "$study"
 fi
 out="builds/Vita transfer"
-mkdir -p "$out/data/virtua-racing/arcade"
-for region in maincpu copro_tables polygons sndcpu pcm1 pcm2 copro_data tgp_program ioboard; do
-    install -m 644 "$ref/build/vr/$region.bin" "$out/data/virtua-racing/arcade/$region.bin"
-done
-install -m 644 builds/vita-enhanced-00.96/93c45.bin "$out/data/virtua-racing/arcade/"
-install -m 644 "$study/build/vr-linked-racing.vpk" "$out/vr-linked-racing.vpk"
-echo "Ready for VitaShell in $out"
+mkdir -p "$out"
+install -m 644 "$study/build/vr-linked-racing.vpk" "$out/vr-linked-racing.vpk.new"
+mv -f "$out/vr-linked-racing.vpk.new" "$out/vr-linked-racing.vpk"
+echo "Ready for VitaShell: $out/vr-linked-racing.vpk"
