@@ -1,8 +1,18 @@
 # Virtua Racing Linked for PlayStation Vita
 
+[Download 00.97 RC1](https://github.com/caderbyshire/virtua-racing-vita/releases/tag/v00.97-rc1) · [Watch one lap of each track (3:10, MP4)](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-linked-rc1-three-laps.mp4) · [Build your VPK](BUILDING.md)
+
 ![PS Vita Edition title artwork showing two open-wheel cars on a coastal circuit](release/vita/title-screen.png)
 
-A community port of Sega’s 1992 Model 1 arcade racer, with the three original courses, cabinet cameras, stereo sound and linked racing for two to eight players. The Vita runs native ARM code translated on your computer from your own arcade dump. A local Race Room on a PC or Android phone can forward the race traffic while leaving all eight driving seats available.
+A native PS Vita port of Sega AM2’s 1992 Model 1 arcade racer. Your computer translates your own arcade dump into ARM code for the handheld.
+
+| Big Forest | Bay Bridge | Acropolis |
+|:---:|:---:|:---:|
+| [![Big Forest gameplay](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-linked-rc1-big-forest.png)](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-linked-rc1-big-forest.png) | [![Bay Bridge gameplay](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-linked-rc1-bay-bridge.png)](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-linked-rc1-bay-bridge.png) | [![Acropolis gameplay](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-linked-rc1-acropolis.png)](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-linked-rc1-acropolis.png) |
+
+- Race solo or link **2–8 racers** on local Wi-Fi or through a reachable internet host. A dedicated PC or Android Race Room leaves all eight seats available.
+- Choose **Locked 30**, **Unlocked** or **Enhanced GXM**. Enhanced GXM targets 60 FPS. Busy grids can run below that target.
+- Drive with the original cabinet cameras, stereo sound and fully configurable controls.
 
 **Start here.** Download the RC1 source kit and follow the build guide to make your personal copy from your own authorised `vr.zip` and `model1io.zip`. The illustrated driver’s manual covers installation, controls, display modes and multiplayer. You can read the PDF on your phone or open `MANUAL.html` from the extracted kit while you play. [RC1 downloads](https://github.com/caderbyshire/virtua-racing-vita/releases/tag/v00.97-rc1) · [Build guide](BUILDING.md) · [Driver’s manual (PDF)](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/VR-Linked-Drivers-Manual.pdf) · [Credits and licences](CREDITS.md)
 
