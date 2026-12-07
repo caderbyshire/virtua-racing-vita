@@ -52,13 +52,21 @@ if [ "${VR_LINKED_FIELD:-0}" = 1 ]; then
         patch --batch --fuzz=0 -d "$source_dir" -p1 < "$project/reference/studies/vita-panel-resolution.patch"
     fi
 fi
-cmake -S "$source_dir/native/arcade" -B "$output/build" -G Ninja \
+cd "$output/build"
+if [ "${VR_WINDOWS_NATIVE:-0}" = 1 ]; then
+    # CMake and Ninja are native executables. Save drive-qualified asset paths in their build files.
+    VITASDK=$(cygpath -m "$VITASDK")
+    VR_RELEASE_ART=$(cygpath -m "$VR_RELEASE_ART")
+    VR_MENU_BACKGROUND=$(cygpath -m "$VR_MENU_BACKGROUND")
+    export VITASDK VR_RELEASE_ART VR_MENU_BACKGROUND
+fi
+cmake -S ../source/native/arcade -B . -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" -DCMAKE_BUILD_TYPE=Release \
     -DVR_VITA_0096=ON -DVR_GXM_STAGE_TRACE=ON -DVR_PLAYABLE_ONLY="${VR_PLAYABLE_ONLY:-OFF}"
 if [ "${VR_PLAYABLE_ONLY:-OFF}" = ON ]; then
-    cmake --build "$output/build" --parallel "${JOBS:-4}" --target vr-linked-racing.vpk
+    cmake --build . --parallel "${JOBS:-4}" --target vr-linked-racing.vpk
 elif [ "${VR_LINKED_FIELD:-0}" = 1 ]; then
-    cmake --build "$output/build" --parallel "${JOBS:-4}" --target vr-field-buffer.vpk vr-four-lap.vpk vr-eight-lap.vpk vr-host-limits.vpk
+    cmake --build . --parallel "${JOBS:-4}" --target vr-field-buffer.vpk vr-four-lap.vpk vr-eight-lap.vpk vr-host-limits.vpk
 else
-    cmake --build "$output/build" --parallel "${JOBS:-4}"
+    cmake --build . --parallel "${JOBS:-4}"
 fi

@@ -28,7 +28,7 @@ tools/prepare-arcade-source.sh "$ref"
 if [ "${VR_WINDOWS_NATIVE:-0}" = 1 ]; then
     export TARGET_OS=windows EXTRA_CFLAGS=-D_USE_MATH_DEFINES
 fi
-make -C "$ref" -j"$jobs" CC=clang CXX=clang++ "vr_EXTRA_HINTS=$PWD/native/arcade/cabinet-entries.txt" build/gen/vr_rec.cpp build/musashi/m68kops.c build/obj/version.h
+make -C "$ref" -j"$jobs" CC=clang CXX=clang++ vr_EXTRA_HINTS=../../native/arcade/cabinet-entries.txt build/gen/vr_rec.cpp build/musashi/m68kops.c build/obj/version.h
 python3 tools/split-rom-translation.py "$ref/build/gen/vr_rec.cpp" "$out/generated" "$ref/build/vr/maincpu.bin"
 python3 tools/translate-vr-geometry.py "$ref/build/vr/tgp_program.bin" "$out/generated/vr-tgp.inc"
 if [ "${1:-}" = --prepare-linked ]; then exit 0; fi

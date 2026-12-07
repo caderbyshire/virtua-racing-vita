@@ -42,7 +42,7 @@ key=$({ find native tools reference/studies -type f ! -path '*/__pycache__/*' -p
         arm-vita-eabi-g++ --version; } | sha256sum | cut -c1-16)
 study="$root/builds/linked-$key"
 if [ -f "$study/build/build.ninja" ]; then
-    cmake --build "$study/build" --parallel "${JOBS:-4}" --target vr-linked-racing.vpk
+    (cd "$study/build" && cmake --build . --parallel "${JOBS:-4}" --target vr-linked-racing.vpk)
 else
     if [ -e "$study" ]; then mv "$study" "$(mktemp -d "$root/builds/interrupted.XXXXXX")/prior"; fi
     VR_LINKED_FIELD=1 VR_PLAYABLE_ONLY=ON tools/build-vita-latency-study.sh "$study"
