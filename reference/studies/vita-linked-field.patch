@@ -12,9 +12,9 @@
 +if(VR_PLAYABLE_ONLY AND DEFINED ENV{VR_RELEASE_ART})
 +    set(ART "$ENV{VR_RELEASE_ART}")
 +endif()
- add_custom_command(OUTPUT "${MENU_ASSETS}/bg.png" "${MENU_ASSETS}/startup.png"
-     COMMAND ${CMAKE_COMMAND} -E make_directory "${MENU_ASSETS}"
-     COMMAND sh "${BAKE}/release-magick.sh" "${ART}/pic0.png" -resize 840x500^ -gravity center -extent 840x500 -strip "PNG8:${MENU_ASSETS}/bg.png"
+ if(NOT DEFINED ENV{VR_PREPARED_MENU})
+     add_custom_command(OUTPUT "${MENU_ASSETS}/bg.png" "${MENU_ASSETS}/startup.png"
+         COMMAND ${CMAKE_COMMAND} -E make_directory "${MENU_ASSETS}"
 @@ -243,8 +249,12 @@
          APPEND PROPERTY COMPILE_DEFINITIONS VR_ENHANCED_GXM)
      target_link_libraries(vr-arcade PRIVATE SceAppMgr_stub)

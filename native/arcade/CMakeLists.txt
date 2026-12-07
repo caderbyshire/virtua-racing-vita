@@ -95,11 +95,18 @@ target_link_libraries(vr-arcade PRIVATE SDL3::SDL3 SceDisplay_stub SceCtrl_stub 
 vita_create_self(vr-arcade.self vr-arcade)
 set(MENU_ASSETS "${CMAKE_CURRENT_BINARY_DIR}/menu")
 set(BAKE "${CMAKE_CURRENT_SOURCE_DIR}/../../tools")
-add_custom_command(OUTPUT "${MENU_ASSETS}/body.fnt" "${MENU_ASSETS}/title.fnt" "${MENU_ASSETS}/backdrop.bmp"
-    COMMAND sh "${BAKE}/bake-vita-menu.sh" "${MENU_ASSETS}" "${ROOT}/assets"
-    DEPENDS "${BAKE}/bake-vita-menu.sh" "${BAKE}/bake-menu-font.c"
-        "${ROOT}/assets/fonts/BarlowCondensed-SemiBold.ttf" "${ROOT}/assets/fonts/BarlowCondensed-BoldItalic.ttf"
-        "${ROOT}/assets/games/vr/screenshots/bay-bridge.png" VERBATIM)
+if(DEFINED ENV{VR_PREPARED_MENU})
+    file(MAKE_DIRECTORY "${MENU_ASSETS}")
+    foreach(asset body.fnt title.fnt backdrop.bmp bg.png startup.png)
+        configure_file("$ENV{VR_PREPARED_MENU}/${asset}" "${MENU_ASSETS}/${asset}" COPYONLY)
+    endforeach()
+else()
+    add_custom_command(OUTPUT "${MENU_ASSETS}/body.fnt" "${MENU_ASSETS}/title.fnt" "${MENU_ASSETS}/backdrop.bmp"
+        COMMAND sh "${BAKE}/bake-vita-menu.sh" "${MENU_ASSETS}" "${ROOT}/assets"
+        DEPENDS "${BAKE}/bake-vita-menu.sh" "${BAKE}/bake-menu-font.c"
+            "${ROOT}/assets/fonts/BarlowCondensed-SemiBold.ttf" "${ROOT}/assets/fonts/BarlowCondensed-BoldItalic.ttf"
+            "${ROOT}/assets/games/vr/screenshots/bay-bridge.png" VERBATIM)
+endif()
 set(AUDIO_ASSETS "${CMAKE_CURRENT_BINARY_DIR}/audio")
 foreach(chip pcm1 pcm2)
     add_custom_command(OUTPUT "${AUDIO_ASSETS}/${chip}.vra"
@@ -150,11 +157,13 @@ if(VR_VITA_0096)
 endif()
 set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS ARCADE_VERSION="${ARCADE_VERSION}")
 set(ART "${CMAKE_CURRENT_SOURCE_DIR}/art")
-add_custom_command(OUTPUT "${MENU_ASSETS}/bg.png" "${MENU_ASSETS}/startup.png"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${MENU_ASSETS}"
-    COMMAND sh "${BAKE}/release-magick.sh" "${ART}/pic0.png" -resize 840x500^ -gravity center -extent 840x500 -strip "PNG8:${MENU_ASSETS}/bg.png"
-    COMMAND sh "${BAKE}/release-magick.sh" "${ART}/pic0.png" -crop 485x274+475+255 +repage -resize 280x158! -strip "PNG8:${MENU_ASSETS}/startup.png"
-    DEPENDS "${ART}/pic0.png" VERBATIM)
+if(NOT DEFINED ENV{VR_PREPARED_MENU})
+    add_custom_command(OUTPUT "${MENU_ASSETS}/bg.png" "${MENU_ASSETS}/startup.png"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${MENU_ASSETS}"
+        COMMAND sh "${BAKE}/release-magick.sh" "${ART}/pic0.png" -resize 840x500^ -gravity center -extent 840x500 -strip "PNG8:${MENU_ASSETS}/bg.png"
+        COMMAND sh "${BAKE}/release-magick.sh" "${ART}/pic0.png" -crop 485x274+475+255 +repage -resize 280x158! -strip "PNG8:${MENU_ASSETS}/startup.png"
+        DEPENDS "${ART}/pic0.png" VERBATIM)
+endif()
 if(VR_LINK_SOUND_ORACLE AND (VR_BOARD_TICK_PROFILE OR VR_LAN_FRAME_PROFILE OR VR_LINK_SOUND_WAIT_TRACE))
     message(FATAL_ERROR "Select the linked sound schedule to verify.")
 endif()

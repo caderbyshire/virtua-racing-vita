@@ -4,7 +4,7 @@ out=$1
 assets=$2
 here=$(dirname "$(realpath "$0")")
 mkdir -p "$out"
-"${HOSTCC:-cc}" "$here/bake-menu-font.c" $(pkg-config --cflags --libs freetype2) -o "$out/bake-font"
+cc "$here/bake-menu-font.c" $(pkg-config --cflags --libs freetype2) -o "$out/bake-font"
 "$out/bake-font" "$assets/fonts/BarlowCondensed-SemiBold.ttf" 30 "$out/body.fnt"
 "$out/bake-font" "$assets/fonts/BarlowCondensed-BoldItalic.ttf" 60 "$out/title.fnt"
 

@@ -40,13 +40,19 @@ try {
     $toolsReady = Join-Path $cache 'msys-installed-v1'
     if (!(Test-Path -LiteralPath $bash) -or !(Test-Path -LiteralPath $toolsReady)) {
         Write-Host 'Setting up the Windows build tools. This first build needs an internet connection.'
-        if (!(Test-Path -LiteralPath $toolsReady)) {
+        if (!(Test-Path -LiteralPath $bash)) {
             $base = Get-VerifiedFile 'msys2-20261120.exe' 'https://github.com/msys2/msys2-installer/releases/download/2026-11-20/msys2-base-x86_64-20261120.sfx.exe' '4f6dadfdb2c9be5fc1938e30b635cb72bb4344c35e8b6fd225bc3250fcab5897'
-            $unpack = Start-Process -FilePath $base -ArgumentList @('-y',("-o" + $drive + '\')) -Wait -PassThru -NoNewWindow
-            if ($unpack.ExitCode -ne 0) { throw 'Could not extract the Windows build tools.' }
+            $stage = "$drive\base-$([guid]::NewGuid().ToString('N'))"
+            try {
+                $unpack = Start-Process -FilePath $base -ArgumentList @('-y',("-o" + $stage)) -Wait -PassThru -NoNewWindow
+                if ($unpack.ExitCode -ne 0 -or !(Test-Path -LiteralPath "$stage\msys64\usr\bin\bash.exe")) { throw 'Could not extract the Windows build tools.' }
+                Move-Item -LiteralPath "$stage\msys64" -Destination "$drive\msys64"
+            } finally {
+                if (Test-Path -LiteralPath $stage) { Remove-Item -Recurse -Force -LiteralPath $stage }
+            }
         }
         $env:MSYSTEM = 'UCRT64'
-        & $bash -lc 'pacman -Sy --needed --noconfirm make patch git python mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-imagemagick mingw-w64-ucrt-x86_64-freetype mingw-w64-ucrt-x86_64-pkgconf'
+        & $bash -lc 'pacman -Sy --needed --noconfirm make patch git python mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja'
         if ($LASTEXITCODE -ne 0) { throw 'Could not install the Windows build tools. Open Build for Vita again to retry.' }
         [IO.File]::WriteAllText($toolsReady, '1')
     }

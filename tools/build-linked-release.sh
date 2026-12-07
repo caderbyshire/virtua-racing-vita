@@ -23,8 +23,13 @@ cp native/arcade/art/template.xml "$VR_RELEASE_ART/"
 cp release/vita/title-screen.png "$VR_RELEASE_ART/title.png"
 export TMPDIR="$root/builds/compiler-tmp"
 for name in vr.zip model1io.zip; do cmp -s "roms/$name" "$ref/roms/$name" || cp "roms/$name" "$ref/roms/$name"; done
-sh tools/release-magick.sh -background none release/vita/launch-art.svg -resize 960x544^ -gravity center -extent 960x544 -strip "PNG8:$VR_RELEASE_ART/pic0.png"
-sh tools/release-magick.sh -background none release/vita/launch-art.svg -resize 128x128^ -gravity center -extent 128x128 -strip "PNG8:$VR_RELEASE_ART/icon0.png"
+if [ "${VR_WINDOWS_NATIVE:-0}" = 1 ]; then
+    cp release/vita/prepared-menu/pic0.png release/vita/prepared-menu/icon0.png "$VR_RELEASE_ART/"
+    export VR_PREPARED_MENU=$(cygpath -m "$root/release/vita/prepared-menu")
+else
+    sh tools/release-magick.sh -background none release/vita/launch-art.svg -resize 960x544^ -gravity center -extent 960x544 -strip "PNG8:$VR_RELEASE_ART/pic0.png"
+    sh tools/release-magick.sh -background none release/vita/launch-art.svg -resize 128x128^ -gravity center -extent 128x128 -strip "PNG8:$VR_RELEASE_ART/icon0.png"
+fi
 export VR_MENU_BACKGROUND="$root/release/vita/launch-art.svg"
 # All cabinets and the standalone room use the upstream game fingerprint from this pinned release.
 export M1_VERSION=v0.9.3 M1_COMMIT=557d632
