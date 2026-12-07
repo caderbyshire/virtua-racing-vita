@@ -27,6 +27,7 @@ for patch in "$root"/reference/linked-ports-*.patch; do
     [[ ! -f $patch ]] || patches+=("$patch")
 done
 "$root/tools/prepare-arcade-source.sh" "$src" "${patches[@]}" "$root/reference/android-scanlines.patch" "$root/reference/lan-room-menu.patch"
+python3 "$root/tools/ports/credits.py" "$src"
 
 if ! cmp -s "$root/native/ports/rom_pack.h" "$src/src/machine/rom_pack.h"; then
     cp "$root/native/ports/rom_pack.h" "$src/src/machine/rom_pack.h"

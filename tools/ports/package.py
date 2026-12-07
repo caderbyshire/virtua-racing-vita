@@ -7,6 +7,7 @@ import shutil
 import tarfile
 import tempfile
 import zipfile
+from credits import player_credits
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / "builds/linked-ports"
@@ -39,6 +40,7 @@ def desktop(platform, binaries, sysroot):
             for asset in (SOURCE / "assets").glob(pattern):
                 copy(asset, kit / asset.relative_to(SOURCE))
         copy(ROOT / "release/ports/PLAY.txt", kit / "Read me.txt")
+        (kit / "Credits.txt").write_text(player_credits(SOURCE), encoding="utf-8")
         copy(SOURCE / "LICENSE", kit / "licenses/Model1.txt")
         copy(SOURCE / "build/LICENSES.txt", kit / "licenses/Third party.txt")
         (kit / "portable.txt").touch()
@@ -47,6 +49,8 @@ def desktop(platform, binaries, sysroot):
         if windows:
             copy(BUILD / "windows-deps/bin/SDL3.dll", kit / "SDL3.dll")
             copy(sysroot / "usr/share/doc/zlib1g/copyright", kit / "licenses/zlib.txt")
+            for name in ("mingw-runtime", "mingw-w64", "mingw-authors", "winpthreads", "gcc-runtime-exception", "gcc-gpl3"):
+                copy(ROOT / "release/ports/notices" / (name + ".txt"), kit / "licenses" / (name + ".txt"))
         else:
             for soname, package in LIBRARIES.items():
                 locations = [sysroot / path / "x86_64-linux-gnu" / soname for path in ("usr/lib", "lib")]

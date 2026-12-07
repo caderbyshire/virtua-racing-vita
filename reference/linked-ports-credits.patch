@@ -1,0 +1,10 @@
+--- a/tools/release/licenses.sh
++++ b/tools/release/licenses.sh
+@@ -9,6 +9,7 @@
+ # the games with downloads (tools/games/<game>/release/game.sh): "A, B and C"
+ TITLES=$(for g in tools/games/*/release/game.sh; do (R=; . ./$g; echo "$TITLE"); done | awk '{ t[NR] = $0 } END { for (i = 1; i <= NR; i++) { sep = ", "; if (i == NR - 1) sep = " and "; if (i == NR) sep = ""; printf "%s%s", t[i], sep } }')
+ echo "Third-party software in $TITLES, and its licences."
++cat build/linked-credits.txt || exit 1
+ sec "MAME: the NEC V60 core and disassembler, the Fujitsu MB86233 (TGP) core, the MultiPCM, and the Model 1 machine, video, coprocessor and sound board code it is based on (BSD-3-Clause)"
+ cat <<'BSD'
+ Copyright-holders: Farfetch'd, R. Belmont, Olivier Galibert, Miguel Angel Horna, and the MAME

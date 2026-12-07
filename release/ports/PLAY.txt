@@ -1,6 +1,10 @@
 Virtua Racing Linked
 Arcade edition · Android, Linux and Windows test builds
 
+Credits
+On Windows and Linux, open Credits.txt in the game folder. The licenses folder
+contains additional library notices. On Android, open Licences in the launcher.
+
 Android (Android 8 or later, 64-bit ARM or x86)
 Install the APK. Open Virtua Racing Linked, choose Import from ROM builder,
 select VR Linked.vrdata and press Play. You can also import your own vr.zip

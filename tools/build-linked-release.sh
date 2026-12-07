@@ -51,5 +51,6 @@ out="builds/Vita transfer"
 echo '[Vita] Finishing your VPK.'
 mkdir -p "$out"
 install -m 644 "$study/build/vr-linked-racing.vpk" "$out/vr-linked-racing.vpk.new"
+python3 tools/ports/credits.py --vita-vpk "$out/vr-linked-racing.vpk.new"
 mv -f "$out/vr-linked-racing.vpk.new" "$out/vr-linked-racing.vpk"
 echo "Ready for VitaShell: $out/vr-linked-racing.vpk"
