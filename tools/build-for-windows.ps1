@@ -52,7 +52,7 @@ try {
             }
         }
         $env:MSYSTEM = 'UCRT64'
-        & $bash -lc 'pacman -Sy --needed --noconfirm make diffutils patch git python mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja'
+        & $bash -lc 'pacman -Sy --needed --noconfirm make diffutils patch git mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja'
         if ($LASTEXITCODE -ne 0) { throw 'Could not install the Windows build tools. Open Build for Vita again to retry.' }
         [IO.File]::WriteAllText($toolsReady, '1')
     }

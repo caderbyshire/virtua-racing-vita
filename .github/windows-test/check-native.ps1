@@ -17,7 +17,7 @@ cmd /d /c 'call "Build for Vita.cmd" <nul'
 if ($LASTEXITCODE -ne 1) { throw 'Expected the player launcher to reject the dummy ZIPs' }
 $cache = Join-Path $env:LOCALAPPDATA 'Virtua Racing Linked/build-tools-v1'
 if (!(Test-Path "$kit/builds/build.log")) { throw 'The native builder did not start.' }
-if ((Get-Content -Raw -LiteralPath "$kit/builds/build.log") -notmatch 'epr-[^:]+: not in the zip') { throw 'The build stopped before rejecting the synthetic ROM set.' }
+if ((Get-Content -Raw -LiteralPath "$kit/builds/build.log") -notmatch 'opr14742\.bin: not in the zip') { throw 'The build stopped before rejecting the synthetic ROM set.' }
 & subst.exe Y: $cache
 if ($LASTEXITCODE -ne 0) { throw 'Cannot map the CI tool directory.' }
 try {
