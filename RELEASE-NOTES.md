@@ -2,6 +2,10 @@
 
 Build the original Model 1 arcade racer for your Vita using your own authorised vr.zip and model1io.zip. The public download contains the source and tools. The click-to-build kits generate one personal VPK containing the matching arcade data. Install this file in VitaShell or Vita3K. [Build instructions](BUILDING.md) · [Illustrated driver’s manual](MANUAL.html)
 
+## RC2 revision 1 · Native Windows builder
+
+The Windows download builds your private Vita installer directly on Windows 10 and 11 (Intel/AMD 64-bit). Extract the ZIP, place your own **vr.zip** and **model1io.zip** in **roms**, and double-click **Build for Vita**. The first run downloads the Windows build tools into your user profile. Subsequent builds reuse them. Players already running RC2 on Vita can keep their installed game.
+
 ## RC2 · Sharper Enhanced GXM graphics
 
 With RC2, the PS Vita port is feature-complete. Future Vita updates will focus on bug fixes.

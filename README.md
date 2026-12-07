@@ -1,6 +1,6 @@
 # Virtua Racing Linked for PlayStation Vita
 
-[Download 00.97 RC2](https://github.com/caderbyshire/virtua-racing-vita/releases/tag/v00.97-rc2) · [Watch one lap of each track (3:10, MP4)](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-linked-rc1-three-laps.mp4) · [Build your VPK](BUILDING.md)
+[Download 00.97 RC2 (native Windows builder)](https://github.com/caderbyshire/virtua-racing-vita/releases/tag/v00.97-rc2-r1) · [Watch one lap of each track (3:10, MP4)](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc1/vr-linked-rc1-three-laps.mp4) · [Build your VPK](BUILDING.md)
 
 ![PS Vita Edition title artwork showing two open-wheel cars on a coastal circuit](release/vita/title-screen.png)
 
@@ -16,7 +16,7 @@ With RC2, the PS Vita port is feature-complete. Future Vita updates will focus o
 - Choose **Locked 30**, **Unlocked** or **Enhanced GXM**. Enhanced GXM draws the cars and track at panel resolution and targets 60 FPS. Busy grids can run below that target.
 - Drive with the original cabinet cameras, stereo sound and fully configurable controls.
 
-**Build your copy.** Extract the [Windows builder](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc2/vr-vita-builder-windows-rc2.zip) or [Linux builder](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc2/vr-vita-builder-linux-rc2.tar.gz). Put your own authorised `vr.zip` and `model1io.zip` in **roms** and double-click **Build for Vita**. Copy the single VPK to your Vita and install it with VitaShell. [Build and install guide](BUILDING.md) · [Driver’s manual (PDF)](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc2/VR-Linked-Drivers-Manual-RC2.pdf) · [Download Race Room 0.3 for Windows, Linux or Android](https://github.com/caderbyshire/virtua-racing-vita/releases/tag/race-room-v0.3) · [Race Room setup](native/race-room/README.md)
+**Build your copy.** Extract the [Windows builder](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc2-r1/vr-vita-builder-windows-rc2-r1.zip) or [Linux builder](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc2/vr-vita-builder-linux-rc2.tar.gz). Put your own authorised `vr.zip` and `model1io.zip` in **roms** and double-click **Build for Vita**. Copy the single VPK to your Vita and install it with VitaShell. [Build and install guide](BUILDING.md) · [Driver’s manual (PDF)](https://github.com/caderbyshire/virtua-racing-vita/releases/download/v00.97-rc2/VR-Linked-Drivers-Manual-RC2.pdf) · [Download Race Room 0.3 for Windows, Linux or Android](https://github.com/caderbyshire/virtua-racing-vita/releases/tag/race-room-v0.3) · [Race Room setup](native/race-room/README.md)
 
 ## Development
 
