@@ -37,3 +37,7 @@ entry fc20ef
 entry fc213d
 entry fc216b
 entry fc21d2
+# With a fixed circuit the gear-selection screen installs these three callbacks.
+entry fc29b3
+entry fc2a1d
+entry fc2a59

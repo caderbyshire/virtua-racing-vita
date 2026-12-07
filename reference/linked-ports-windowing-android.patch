@@ -1,0 +1,53 @@
+--- a/src/host/main.cpp
++++ b/src/host/main.cpp
+@@ -712,7 +712,15 @@
+ 	std::string auto_3d;    // Auto's findings, per render scale and antialiasing ("3x1:g,2x0:c")
+ 	std::string roms_folder;   // where the player keeps the game's zip (vf.zip, vr.zip) (roms_folder = ...; read before the game starts, kept as written)
+ 	std::string lan_name;
+-	bool fullscreen = false, timings = false, arcade = false, smooth_bg = false, show_fps = false;
++#ifdef __ANDROID__
++	// Older phone builds wrote fullscreen=0 even when the player never changed it.
++	static constexpr const char *fullscreen_key = "immersive_fullscreen";
++	bool fullscreen = true;
++#else
++	static constexpr const char *fullscreen_key = "fullscreen";
++	bool fullscreen = false;
++#endif
++	bool timings = false, arcade = false, smooth_bg = false, show_fps = false;
+ 	player_controls ctl[2];
+ 
+ 	// (game: its own settings too)
+@@ -740,7 +748,7 @@
+ 		num("crt_colours", crt_colours, 0, crt::N_PRESETS - 1);
+ 		num("brightness", brightness, crt::BRIGHT_MIN, crt::BRIGHT_MAX);
+ 		num("gamma", gamma, crt::GAMMA_MIN, crt::GAMMA_MAX);
+-		flag("fullscreen", fullscreen);
++		flag(fullscreen_key, fullscreen);
+ 		flag("frame_timings", timings);
+ 		flag("arcade_mode", arcade);
+ 		flag("background_filter", smooth_bg);
+@@ -789,9 +797,9 @@
+ 			return false;
+ 		}
+ 		fprintf(f, "# Game settings (the in-game menu writes these)\n");
+-		fprintf(f, "scale = %d\npicture_shape = %d\nfullscreen = %d\nframe_timings = %d\nvolume = %d\narcade_mode = %d\n"
++		fprintf(f, "scale = %d\npicture_shape = %d\n%s = %d\nframe_timings = %d\nvolume = %d\narcade_mode = %d\n"
+ 				"background_filter = %d\nmusic_volume = %d\neffects_volume = %d\nantialiasing = %d\nshow_fps = %d\nscreen_filter = %d\n", scale, aspect,
+-				int(fullscreen), int(timings), volume, int(arcade), int(smooth_bg), music, effects, aa, int(show_fps), filter);
++				fullscreen_key, int(fullscreen), int(timings), volume, int(arcade), int(smooth_bg), music, effects, aa, int(show_fps), filter);
+ 		fprintf(f, "renderer_3d = %d\n", renderer3d);
+ 		fprintf(f, "fps = %d\n", fps);
+ 		fprintf(f, "live_monitor = %d\n", live_monitor);
+--- a/tools/android/app/build.gradle
++++ b/tools/android/app/build.gradle
+@@ -63,8 +63,8 @@
+     defaultConfig {
+         minSdk 26
+         targetSdk 35
+-        versionCode androidVersionCode == null ? 3 : androidVersionCode.toInteger()
+-        versionName androidVersionName == null ? '0.97-rc' : androidVersionName
++        versionCode androidVersionCode == null ? 4 : androidVersionCode.toInteger()
++        versionName androidVersionName == null ? '0.97-rc.1' : androidVersionName
+         buildConfigField 'boolean', 'AUTO_START_GAME', 'false'
+         ndk {
+             abiFilters 'arm64-v8a', 'x86_64'

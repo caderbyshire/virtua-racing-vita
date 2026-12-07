@@ -1,0 +1,246 @@
+--- a/src/machine/model1.h
++++ b/src/machine/model1.h
+@@ -56,6 +56,7 @@
+ 
+ 	struct regions
+ 	{
++		std::vector<uint8_t> factory_eeprom;
+ 		std::vector<uint8_t> maincpu, copro_tables, copro_data, polygons, sndcpu, pcm1, pcm2;
+ 		std::vector<uint8_t> tgp_program;   // 315-5724.bin, when the set has it
+ 		std::vector<uint8_t> ioboard;       // epr-14869b.25 (model1io), when there
+--- a/src/machine/model1_romset.cpp
++++ b/src/machine/model1_romset.cpp
+@@ -210,7 +210,14 @@
+ 		res.regions.ioboard2 = d;
+ 		res.has_advanced_ioboard = true;
+ 	}
+-	res.ok = true;
++	if (set.title.name == "vr") {
++        auto [z, e] = find("93c45.bin", nullptr, 0x65aac303);
++        if (!z || !z->read(*e, res.regions.factory_eeprom) || res.regions.factory_eeprom.size() != 128) {
++            res.error = "Missing or damaged factory cabinet settings (93c45.bin) in vr.zip.";
++            return res;
++        }
++    }
++    res.ok = true;
+ 	return res;
+ }
+ 
+--- a/src/machine/model1.cpp
++++ b/src/machine/model1.cpp
+@@ -61,6 +61,8 @@
+ 		m_ioboard2 = std::make_unique<model1io2>(m_regions.ioboard2, m_dpram);
+ 	else if (!m_regions.ioboard.empty() && !getenv("M1_IO_STANDIN"))
+ 		m_ioboard = std::make_unique<model1io>(m_regions.ioboard, m_dpram);
++    if (m_ioboard && m_regions.factory_eeprom.size() == EEPROM_SIZE)
++        memcpy(eeprom(), m_regions.factory_eeprom.data(), EEPROM_SIZE);
+ }
+ 
+ void model1::set_original_cabinet(bool enabled)
+--- a/src/host/main.cpp
++++ b/src/host/main.cpp
+@@ -13,6 +13,7 @@
+ #include "gpu_compose.h"
+ #include "controls.h"
+ #include "gamepads.h"
++#include "../machine/rom_pack.h"
+ #include "audio_recovery.h"
+ #include "audio_frame_clock.h"
+ #include "background_saver.h"
+@@ -1202,6 +1203,10 @@
+ 	}
+ 	auto create_cabinet = [&](int p) {
+ 		cabinets[p] = std::make_unique<local_cabinet>(regions);
++        if (host_game().name == "vr") {
++            cabinets[p]->machine.use_reference_tgp_rounding();
++            cabinets[p]->machine.set_original_cabinet(cabinet_count == 1);
++        }
+ 		auto &c = *cabinets[p];
+ 		if (!c.machine.real_ioboard()) {
+ 			fprintf(stderr, "two cabinets: the Model 1 I/O-board ROM is required for independent controls\n");
+@@ -1404,7 +1409,9 @@
+ 			auto &c = cabinets[p];
+ 			c->game->booted();   // Apply a saved cabinet role before boot can wait for its old link.
+ 			c->game->begin_local_boot();
+-			std::fill_n(c->machine.m_inputs, 3, uint8_t(0xff));
++            if (host_game().name == "vr")
++                c->machine.set_original_cabinet(cabinet_count == 1 && !network_cabinet.active());
++            std::fill_n(c->machine.m_inputs, 3, uint8_t(0xff));
+ 			c->machine.reset();
+ 			if (!interp) c->runtime.attach(c->machine.cpu(), host_game().name);
+ 			c->machine.forget_camera();
+@@ -3197,6 +3204,7 @@
+ 		c.host->link_player = network_cabinet.role();
+ 		c.game->booted();
+ 		network_cabinet.attach(c.machine);
++        c.machine.set_original_cabinet(false);
+ 		c.game->begin_local_boot();
+ 		c.machine.reset();
+ 		if (!interp) c.runtime.attach(c.machine.cpu(), host_game().name);
+@@ -4556,7 +4564,8 @@
+ #if !defined(__ANDROID__)
+     if (const char *base = SDL_GetBasePath()) {
+         const auto mappings = std::filesystem::path(base) / "wheel-mappings.txt";
+-        if (std::filesystem::is_regular_file(mappings))
++        std::error_code ec;
++        if (std::filesystem::is_regular_file(mappings, ec))
+             SDL_AddGamepadMappingsFromFile(mappings.string().c_str());
+     }
+ #endif
+@@ -4784,7 +4793,15 @@
+ 			}
+ 			if (!roms_folder.empty()) fprintf(stderr, "ROM folder (%s): %s\n", from.c_str(), roms_folder.c_str());
+ 			else fprintf(stderr, "ROM folder: %s\n", (std::filesystem::path(dir) / "roms").string().c_str());
+-			if (!first_launch(game_part.romset(), dir, keep == dir ? std::string() : keep, roms_folder, game)) return getenv("M1_HIDDEN") ? 1 : 0;   // (a test run without the game: an error)
++			const auto pack = std::filesystem::path(dir) / vr_pack::filename;
++            if (std::filesystem::is_regular_file(pack, ec) && arg_roms.empty()) {
++                try { game = vr_pack::read(pack); }
++                catch (const std::exception &e) {
++                    fprintf(stderr, "%s\n", e.what());
++                    if (!getenv("M1_HIDDEN")) message_box(SDL_MESSAGEBOX_ERROR, host_title(), e.what());
++                    return 1;
++                }
++            } else if (!first_launch(game_part.romset(), dir, keep == dir ? std::string() : keep, roms_folder, game)) return getenv("M1_HIDDEN") ? 1 : 0;   // (a test run without the game: an error)
+ 		}
+ 	}
+ 	if (local_pair_mode) {
+@@ -4844,6 +4861,10 @@
+ 	const bool fullscreen = cfg.fullscreen;
+ 	const int scale = cfg.scale;
+ 	model1 m(std::move(game));
++    if (host_game().name == "vr") {
++        m.use_reference_tgp_rounding();
++        m.set_original_cabinet(!link_player);
++    }
+ 	m.benchmark_vertex_reuse = benchmark_vertex_reuse;
+ #ifdef __APPLE__
+ 	if (hud_benchmark) {
+--- a/tools/android/app/src/main/java/recomp/vr1/android/LauncherActivity.java
++++ b/tools/android/app/src/main/java/recomp/vr1/android/LauncherActivity.java
+@@ -27,6 +27,9 @@
+     private static final int PICK_GAME = 1;
+     private static final int PICK_IO = 2;
+     private static final int EXPORT_LOG = 3;
++    private static final int PICK_PACK = 4;
++    private static final String PACK = "VR Linked.vrdata";
++    private Button packButton;
+     private TextView status;
+     private Button gameButton, ioButton, playButton, exportButton;
+     private ScrollView setup;
+@@ -46,6 +49,7 @@
+         layout.addView(title);
+         status = new TextView(this);
+         layout.addView(status);
++        packButton = button(layout, "Import from ROM builder", () -> pick(PICK_PACK));
+         gameButton = button(layout, "Import " + BuildConfig.GAME_ARCHIVE, () -> pick(PICK_GAME));
+         ioButton = button(layout, "Import " + BuildConfig.IO_ARCHIVE, () -> pick(PICK_IO));
+         playButton = button(layout, "Play", this::play);
+@@ -99,11 +103,12 @@
+     }
+ 
+     private boolean romsReady() {
+-        return rom(BuildConfig.GAME_ARCHIVE).isFile() && rom(BuildConfig.IO_ARCHIVE).isFile();
++        return new File(getFilesDir(), PACK).isFile() || (rom(BuildConfig.GAME_ARCHIVE).isFile() && rom(BuildConfig.IO_ARCHIVE).isFile());
+     }
+ 
+     private void updateStatus() {
+-        status.setText("Use touch controls or connect a controller. Import your own MAME ROM archives.\n\n"
++        if (new File(getFilesDir(), PACK).isFile()) status.setText("Builder game data ready.");
++        else status.setText("Use touch controls or connect a controller. Import your own MAME ROM archives.\n\n"
+                 + BuildConfig.GAME_ARCHIVE + ": " + (rom(BuildConfig.GAME_ARCHIVE).isFile() ? "imported" : "missing") + "\n"
+                 + BuildConfig.IO_ARCHIVE + ": " + (rom(BuildConfig.IO_ARCHIVE).isFile() ? "imported" : "missing"));
+         boolean ready = romsReady();
+@@ -141,7 +146,7 @@
+     @Override
+     protected void onActivityResult(int request, int result, Intent data) {
+         super.onActivityResult(request, result, data);
+-        if ((request != PICK_GAME && request != PICK_IO && request != EXPORT_LOG) || result != RESULT_OK) return;
++        if ((request != PICK_GAME && request != PICK_IO && request != PICK_PACK && request != EXPORT_LOG) || result != RESULT_OK) return;
+         Uri uri = data == null ? null : data.getData();
+         if (uri == null) {
+             showError("The document picker did not return a file.");
+@@ -158,6 +163,29 @@
+                     .setMessage("Diagnostic log exported.").setPositiveButton("OK", null).show());
+             return;
+         }
++        if (request == PICK_PACK) {
++            runWork(() -> {
++                File stage = File.createTempFile("board-", ".tmp", getFilesDir());
++                try {
++                    try (InputStream input = getContentResolver().openInputStream(uri);
++                         OutputStream output = new FileOutputStream(stage)) {
++                        if (input == null) throw new IOException("Could not open the selected file.");
++                        byte[] buffer = new byte[65536];
++                        int count;
++                        long total = 0;
++                        while ((count = input.read(buffer)) != -1) {
++                            total += count;
++                            if (total > 70000000) throw new IOException("Game data file is too large.");
++                            output.write(buffer, 0, count);
++                        }
++                    }
++                    validatePack(stage);
++                    java.nio.file.Files.move(stage.toPath(), new File(getFilesDir(), PACK).toPath(),
++                        java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
++                } finally { stage.delete(); }
++            }, "Checking cabinet data...", null);
++            return;
++        }
+         String name = request == PICK_GAME ? BuildConfig.GAME_ARCHIVE : BuildConfig.IO_ARCHIVE;
+         runWork(() -> {
+             try (InputStream input = getContentResolver().openInputStream(uri)) {
+@@ -165,6 +193,30 @@
+                 copy(input, rom(name));
+             }
+         }, "Importing archive...", null);
++    }
++
++    private static void validatePack(File file) throws IOException {
++        try (java.io.DataInputStream in = new java.io.DataInputStream(
++                new java.util.zip.GZIPInputStream(new FileInputStream(file)))) {
++            byte[] signature = "VR Linked board data 1\n\0".getBytes(StandardCharsets.US_ASCII);
++            byte[] header = new byte[signature.length];
++            in.readFully(header);
++            if (!java.util.Arrays.equals(header, signature)) throw new IOException("Choose VR Linked.vrdata from the ROM builder.");
++            int[] sizes = {33554432,262144,2097152,16777216,786432,4194304,4194304,8192,65536,128};
++            long[] crcs = {0x6f11b424L,0x944283efL,0x248d0400L,0x9b1c0d9bL,0x7c3ca6f5L,0xb5253ad2L,0x91f8c546L,0x3335a19bL,0x2d093304L,0x65aac303L};
++            byte[] buffer = new byte[65536];
++            for (int region = 0; region < sizes.length; region++) {
++                java.util.zip.CRC32 crc = new java.util.zip.CRC32();
++                for (int left = sizes[region]; left > 0;) {
++                    int n = Math.min(left, buffer.length);
++                    in.readFully(buffer, 0, n);
++                    crc.update(buffer, 0, n);
++                    left -= n;
++                }
++                if (crc.getValue() != crcs[region]) throw new IOException("Cabinet data checksum failed.");
++            }
++            if (in.read() != -1) throw new IOException("Unexpected data at the end of the file.");
++        }
+     }
+ 
+     private void play() {
+@@ -186,6 +238,7 @@
+     }
+ 
+     private void runWork(Work work, String progress, Runnable onSuccess) {
++        packButton.setEnabled(false);
+         gameButton.setEnabled(false);
+         ioButton.setEnabled(false);
+         playButton.setEnabled(false);
+@@ -195,6 +248,7 @@
+             try {
+                 work.run();
+                 runOnUiThread(() -> {
++                    packButton.setEnabled(true);
+                     gameButton.setEnabled(true);
+                     ioButton.setEnabled(true);
+                     exportButton.setEnabled(true);
+@@ -207,6 +261,7 @@
+                         autoStarting = false;
+                         setup.setVisibility(View.VISIBLE);
+                     }
++                    packButton.setEnabled(true);
+                     gameButton.setEnabled(true);
+                     ioButton.setEnabled(true);
+                     exportButton.setEnabled(true);

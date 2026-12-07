@@ -1,0 +1,48 @@
+Virtua Racing Linked
+Arcade edition · Android, Linux and Windows test builds
+
+Android (Android 8 or later, 64-bit ARM or x86)
+Install the APK. Open Virtua Racing Linked, choose Import from ROM builder,
+select VR Linked.vrdata and press Play. You can also import your own vr.zip
+and model1io.zip separately on the device. A compatible gamepad takes over
+from the on-screen controls. Disconnect it to use touch again.
+Slide left or right on the wheel to steer. On the pedal slider, move up
+for gas or down for brake. The farther you move from centre, the harder
+you press the pedal. Lift your thumb or return to centre to coast.
+
+Linux and Windows (x86-64)
+1. Extract the entire download to a writable folder.
+2. Put your own vr.zip and model1io.zip into the roms folder, still zipped.
+3. Open Build from ROMs. When it says Ready to race, open Virtua Racing Linked.
+
+Both builders produce the same VR Linked.vrdata beside the game. Copy that
+one file to another extracted kit or import it on Android. The Linux build
+targets desktop systems with glibc 2.36 or newer. On Linux, if your file
+manager asks whether to execute the program, choose Run.
+
+Controls
+Keyboard defaults are Left/Right for steering, Up/Down for the pedals, 1
+for Start, 5 for Coin, C for the camera, X/Z for gears and Esc for the menu.
+Connect a controller before or during play. The Controls menu shows the
+current assignments and lets you change them. For a wheel on Linux or
+Windows, plug it in, open Steering Wheel Setup and follow the prompts. You
+can configure steering, combined or separate pedals, paddle shifts, camera
+and menu buttons. Restart the game after saving a new wheel profile.
+
+Picture and performance
+Open Display > Picture > Frame rate to select 30, 60 or 120 FPS. The cabinet
+simulation keeps its original timing. Higher settings interpolate motion,
+and actual presentation depends on the display and how fast the device can
+render. Display > Quality includes Render scale, Antialiasing and Draw
+distance. The original raster is 496 by 384. At 6x the internal height is
+2304 lines, which can be scaled onto a 2160-line UHD fullscreen display.
+For the cabinet look use 1x, original picture shape, antialiasing off,
+Arcade draw distance and LOD on.
+
+Linked play
+Open the LAN menu. One player creates a room and the others join it on
+the same network. Direct IP is available when discovery is unavailable.
+
+Courses
+Big Forest, Bay Bridge and Acropolis. The proposed extra circuits,
+stunt tracks, world leaderboards and ghost cars are future work.

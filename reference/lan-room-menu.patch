@@ -1,0 +1,297 @@
+--- a/src/host/menu.cpp
++++ b/src/host/menu.cpp
+@@ -58,6 +58,8 @@
+ 	Rml::ElementDocument *doc = nullptr;
+ 	Rml::ElementDocument *overlay = nullptr;   // drawn over the game, menu or not (the FPS)
+ 	menu_listener listener;
++	std::string rows_markup;
++	int highlighted = -1;
+ };
+ 
+ game_menu::game_menu() : m(std::make_unique<impl>()) {}
+@@ -218,7 +220,7 @@
+ 	for (size_t i = 0; i < p.items.size(); i++) {
+ 		const menu_item &it = p.items[i];
+ 		rml += "<div class=\"row" + std::string(it.info ? " info" : "") + (it.heading ? " heading" : "") + (it.sub ? " sub" : "") +
+-			   (it.value ? " with-value" : "") + (int(i) == m_sel ? " selected" : "") +
++			   (it.value ? " with-value" : "") +
+ 			   "\" id=\"r" + std::to_string(i) + "\"><span class=\"label\">" + escape(it.label) + "</span>";
+ 		if (it.value) {
+ 			rml += "<span class=\"value\">";
+@@ -232,7 +234,13 @@
+ 		if (it.below)
+ 			if (const std::string b = it.below(); !b.empty()) rml += "<div class=\"row info error\"><span class=\"label\">" + escape(b) + "</span></div>";
+ 	}
+-	m->doc->GetElementById("rows")->SetInnerRML(rml);
++	// Keep the pressed element alive while a room search polls the network.
++	if (rml != m->rows_markup) {
++		m->doc->GetElementById("rows")->SetInnerRML(rml);
++		m->rows_markup = std::move(rml);
++		m->highlighted = -1;
++	}
++	highlight_selection();
+ 	scroll_to_selected();
+ 	show_help();
+ }
+@@ -287,11 +295,18 @@
+ {
+ 	const menu_page &p = m_stack.back();
+ 	if (i < 0 || i >= int(p.items.size()) || p.items[i].info || i == m_sel) return;
+-	if (auto *old = m->doc->GetElementById("r" + std::to_string(m_sel))) old->SetClass("selected", false);
+ 	m_sel = i;
+-	if (auto *e = m->doc->GetElementById("r" + std::to_string(m_sel))) e->SetClass("selected", true);
++	highlight_selection();
+ 	scroll_to_selected();
+ 	show_help();
++}
++
++void game_menu::highlight_selection()
++{
++	if (m->highlighted == m_sel) return;
++	if (auto *old = m->doc->GetElementById("r" + std::to_string(m->highlighted))) old->SetClass("selected", false);
++	if (auto *row = m->doc->GetElementById("r" + std::to_string(m_sel))) row->SetClass("selected", true);
++	m->highlighted = m_sel;
+ }
+ 
+ void game_menu::move(int d)
+@@ -372,6 +387,13 @@
+ 	if (!m_open) return false;
+ 	if (m_capture) {
+ 		switch (e.type) {
++		case SDL_EVENT_SCREEN_KEYBOARD_HIDDEN:
++			if (!m_text_capture || SDL_TextInputActive(m->win)) return true;
++			stop_text_capture();
++			m_capture = nullptr;
++			if (auto cancel = std::exchange(m_capture_cancel, nullptr)) cancel();
++			build();
++			return true;
+ 		case SDL_EVENT_KEY_DOWN:
+ 			if (e.key.repeat && !m_text_capture) return true;
+ 			if (e.key.scancode == SDL_SCANCODE_ESCAPE) { stop_text_capture(); m_capture = nullptr; if (auto c = std::exchange(m_capture_cancel, nullptr)) c(); build(); return true; }
+--- a/src/host/menu.h
++++ b/src/host/menu.h
+@@ -82,6 +82,7 @@
+ 	void stop_text_capture();
+ 	void build();                         // the current page into the document
+ 	void show_help();                     // the selected item's help under the items
++	void highlight_selection();
+ 	void scroll_to_selected();
+ 	void move(int d);
+ 	void select(int i);
+--- a/src/host/main.cpp
++++ b/src/host/main.cpp
+@@ -2631,6 +2631,9 @@
+ 	bool editing_lan_name = false, invalid_lan_input = false;
+ 	std::string lan_name_error, room_address;
+ 	bool editing_room_address = false;
++	std::string address_error;
++	constexpr std::string_view address_chars = "0123456789.:";
++	int pad_char = -1;
+ 	auto persist_lan_name = [&](const std::string &name) {
+ 		auto &c = *cabinets[0];
+ 		const std::string old = c.config.lan_name;
+@@ -2648,18 +2651,16 @@
+ 		lan.fail(lan_name_error);
+ 		return false;
+ 	};
+-	auto lan_eligible = [&] {
+-		if (!pc_mode || cabinet_count != 1 || cabinets[monitor_slot] || join_pending) {
+-			join_overlay.toast(local_info->live_monitor ?
+-				"LAN needs PC play, one local player and Live Monitor off." :
+-				"LAN needs PC play and one local player.");
+-			return false;
+-		}
+-		if (!cabinets[0]->game->can_join_local_cabinet()) {
+-			join_overlay.toast("Finish the current game before joining a LAN room.");
+-			return false;
+-		}
+-		return true;
++	auto open_lan = [&] {
++		return ensure_lan_name() && lan.open(lan_name);
++	};
++	auto lan_busy_reason = [&]() -> const char * {
++		if (!pc_mode) return "Leave the room and choose Game > Play style > PC to start a linked race.";
++		if (cabinet_count != 1 || cabinets[monitor_slot] || join_pending)
++			return "A linked race needs one local player and Live Monitor off.";
++		if (!cabinets[0]->game->can_join_local_cabinet())
++			return "Resume solo play and return to the title or course selection screen to start a linked race.";
++		return nullptr;
+ 	};
+     auto championship_page = [&] {
+         menu_page scores{"Championship standings", "First result on each course scores. Later finishes can improve a record.", {}};
+@@ -2678,6 +2679,8 @@
+ 				"Only the host can pause. Resume counts down 3, 2, 1.", {}, {}, {}, true});
+ 		}
+ 		if (lan.in_room()) {
++			if (!network_cabinet.active())
++				if (const char *reason = lan_busy_reason()) page.items.push_back({reason, "", {}, {}, {}, true});
+ 			if (lan.hosting()) page.note = "For a direct join use this PC's network address and the room port.";
+ 			for (const auto &member : lan.members()) {
+ 				const std::string state = member.own ? " (you)" : !member.heard ? " (waiting)" :
+@@ -2700,17 +2703,17 @@
+ 			page.items.push_back({"Cancel", "", {}, {}, [&] { lan_leave_requested = true; }});
+ 		} else {
+ 			page.items.push_back({"Create room", "Other computers on this network can find your room automatically.", {}, {}, [&] {
+-				if (lan_eligible() && ensure_lan_name() && lan.open(lan_name)) {
++				if (open_lan()) {
+ 					lan.clear_error();
+ 					if (lan.host()) fprintf(stderr,"LAN: room listening on UDP %u\n",unsigned(lan.port()));
+ 				}
+ 			}});
+ 			page.items.push_back({"Find rooms", "Search this local network. No IP address is needed.", {}, {}, [&] {
+-				if (lan_eligible() && ensure_lan_name() && lan.open(lan_name)) { lan.clear_error(); lan.search(); }
++				if (open_lan()) { lan.clear_error(); lan.search(); }
+ 			}});
+ 			if (const char *target = getenv("VR_LAN_TARGET"); target && *target) {
+ 				page.items.push_back({std::string("Join ") + target, "Connect directly to this host address and port.", {}, {}, [&, address = std::string(target)] {
+-					if (lan_eligible() && ensure_lan_name() && lan.open(lan_name)) lan.join_address(address);
++					if (open_lan()) lan.join_address(address);
+ 				}});
+ 			}
+ 			if (lan.role() == LAN_SEARCHING) {
+@@ -2720,7 +2723,7 @@
+ 				for (const auto &room : rooms) {
+ 					page.items.push_back({room.name, "Join this room.",
+ 						[room, lan_capacity] { return std::to_string(room.devices) + "/" + std::to_string(lan_capacity); },
+-						{}, [&, room] { if (lan_eligible()) lan.join(room); }});
++						{}, [&, room] { lan.clear_error(); lan.join(room); }});
+ 				}
+ 				page.items.push_back({"Stop searching", "", {}, {}, [&] { lan.close(); }});
+ 			}
+@@ -2767,28 +2770,55 @@
+ 			name.below = [&] { return lan_name_error; };
+ 			page.items.push_back(std::move(name));
+ 			if (!lan_two_players) {
+-				page.items.push_back({"Join by address", "Enter the host's IPv4 address and UDP port.",
+-					[&] { return room_address + (editing_room_address ? "|" : ""); }, {}, [&] {
+-						if (!lan_eligible() || !ensure_lan_name() || !lan.open(lan_name)) return;
+-						editing_room_address = join_overlay.capture_text("Host IPv4:port   Enter to join   Esc to cancel",
++				menu_item address{"Join by address", "Enter the host IP. Add :port if the room shows a port other than 19793.",
++					[&] {
++						if (!editing_room_address) return room_address;
++						return room_address + (pad_char < 0 ? "|" : "[" + std::string(1, address_chars[pad_char]) + "]");
++					}, {}, [&] {
++						address_error.clear();
++						pad_char = -1;
++						editing_room_address = join_overlay.capture_text(
++							"Enter to join, Esc to cancel. Pad: Up/Down choose, A adds, Left deletes, Start joins, B cancels.",
+ 							[&](const SDL_Event &event) {
++								bool submit = false, erase = false;
++								std::string_view input;
+ 								if (event.type == SDL_EVENT_TEXT_INPUT) {
+-									std::string_view input(event.text.text);
+-									if (input.find_first_not_of("0123456789.:") == input.npos && room_address.size() + input.size() <= 21)
+-										room_address += input;
++									input = event.text.text;
++									pad_char = -1;
+ 								} else if (event.type == SDL_EVENT_KEY_DOWN) {
+-									if (event.key.scancode == SDL_SCANCODE_BACKSPACE && !room_address.empty())
+-										room_address.pop_back();
+-									if (!event.key.repeat && (event.key.scancode == SDL_SCANCODE_RETURN || event.key.scancode == SDL_SCANCODE_KP_ENTER)) {
+-										if (lan.join_address(room_address)) { editing_room_address = false; return true; }
+-										join_overlay.toast(lan.error());
++									erase = event.key.scancode == SDL_SCANCODE_BACKSPACE;
++									submit = !event.key.repeat && (event.key.scancode == SDL_SCANCODE_RETURN ||
++										event.key.scancode == SDL_SCANCODE_KP_ENTER);
++								} else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
++									const auto button = event.gbutton.button;
++									const int count = int(address_chars.size());
++									if (button == SDL_GAMEPAD_BUTTON_DPAD_UP) pad_char = (pad_char + 1) % count;
++									if (button == SDL_GAMEPAD_BUTTON_DPAD_DOWN) pad_char = (std::max(0, pad_char) + count - 1) % count;
++									if (button == SDL_GAMEPAD_BUTTON_SOUTH) {
++										pad_char = std::max(0, pad_char);
++										input = address_chars.substr(pad_char, 1);
+ 									}
++									if (button == SDL_GAMEPAD_BUTTON_EAST) { editing_room_address = false; address_error.clear(); return true; }
++									erase = button == SDL_GAMEPAD_BUTTON_DPAD_LEFT;
++									submit = button == SDL_GAMEPAD_BUTTON_START;
++								}
++								if (erase || !input.empty()) address_error.clear();
++								if (erase && !room_address.empty()) room_address.pop_back();
++								if (input.find_first_not_of(address_chars) == input.npos && room_address.size() + input.size() <= 21)
++									room_address.append(input);
++								else address_error = "Use only digits, dots and an optional :port.";
++								if (submit) {
++									if (open_lan() && lan.join_address(room_address)) { editing_room_address = false; return true; }
++									address_error = lan.error();
++									lan.clear_error();
+ 								}
+ 								join_overlay.refresh();
+ 								return false;
+-							}, [&] { editing_room_address = false; });
+-						if (!editing_room_address) join_overlay.toast("Could not open keyboard input.");
+-					}});
++							}, [&] { editing_room_address = false; address_error.clear(); });
++						if (!editing_room_address) address_error = "Could not open keyboard input.";
++					}};
++				address.below = [&] { return address_error; };
++				page.items.push_back(std::move(address));
+ 			}
+ 		}
+ 		page.items.push_back(back_item());
+@@ -3210,7 +3240,7 @@
+ 				bytes.size() >= 13 ? unsigned(bytes[12]) : 0);
+ 			return lan.fail("Incompatible LAN game data or protocol. Use matching ROMs and builds.");
+ 		}
+-		if (!lan_eligible()) return lan.fail("Cannot start LAN while a local game is in progress.");
++		if (const char *reason = lan_busy_reason()) return lan.fail(reason);
+ 		const auto [offset, size] = c.game->lan_nvram_settings();
+ 		if (offset > c.machine.nvram().size() || size > c.machine.nvram().size() - offset)
+ 			return lan.fail("Invalid LAN NVRAM settings range.");
+@@ -3426,7 +3456,7 @@
+ 		if (perf_enabled) ++perf_loops;
+ 		const uint64_t lan_now = SDL_GetTicks();
+ 		if (!network_cabinet.active())
+-			lan.status(cabinets[0]->game->can_join_local_cabinet() ? 1 : 0);
++			lan.status(lan_busy_reason() ? 0 : 1);
+ 		lan.update(lan_now);
+ #ifdef __ANDROID__
+ 		const bool lan_active = lan.role() != LAN_OFF;
+--- a/src/host/lan_session.h
++++ b/src/host/lan_session.h
+@@ -58,21 +58,30 @@
+ 	}
+ 	bool join_address(const std::string &address)
+ 	{
+-	    const char *cursor=address.data(), *end=cursor+address.size();
+-	    lan_address target{};
+-	    for (int i=0;i<5;i++) {
+-	        unsigned part=0;
+-	        auto number=std::from_chars(cursor,end,part);
+-	        if (number.ec!=std::errc{} || part>(i==4 ? 65535u : 255u) ||
+-	            (i==4 && (part==0 || number.ptr!=end)) ||
+-	            (i<4 && (number.ptr==end || *number.ptr!=(i==3 ? ':' : '.'))))
+-	            return fail("Enter an IPv4 address and port, e.g. 10.0.0.2:45000");
+-	        if (i==4) target.port=uint16_t(part);
+-	        else { target.ip=(target.ip<<8) | part; cursor=number.ptr+1; }
+-	    }
+-	    if (target.ip==0 || target.ip>>28>=14) return fail("Enter the host device's address.");
+-	    clear_error();
+-	    return join(lan_room_at(target));
++		const char *cursor = address.data(), *end = cursor + address.size();
++		lan_address target{0, m_config.host_port};
++		for (int octet = 0; octet < 4; ++octet) {
++			unsigned value = 0;
++			const auto parsed = std::from_chars(cursor, end, value);
++			if (parsed.ec != std::errc{} || value > 255)
++				return fail("Enter four IP address numbers from 0 to 255, e.g. 192.168.1.20.");
++			target.ip = (target.ip << 8) | value;
++			cursor = parsed.ptr;
++			if (octet < 3 && (cursor == end || *cursor++ != '.'))
++				return fail("Separate the four IP address numbers with dots.");
++		}
++		if (cursor != end) {
++			if (*cursor++ != ':') return fail("Separate the IP address and port with a colon.");
++			unsigned port = 0;
++			const auto parsed = std::from_chars(cursor, end, port);
++			if (parsed.ec != std::errc{} || parsed.ptr != end || port == 0 || port > 65535)
++				return fail("Enter a port from 1 to 65535 after the colon.");
++			target.port = uint16_t(port);
++		}
++		if (!target.port) return fail("Add a colon and the room's UDP port after the IP address.");
++		if (!target.ip || (target.ip >> 28) >= 14) return fail("Enter the host device's address.");
++		clear_error();
++		return join(lan_room_at(target));
+ 	}
+ 
+ 	bool start(std::span<const uint8_t> settings)

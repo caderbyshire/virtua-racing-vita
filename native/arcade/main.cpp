@@ -535,6 +535,7 @@ int main(int argc,char **argv)
 #endif
         device.reset();
         vr_screen_acquire();
+        loading_art.reset();
         vr_screen_close(window,renderer);
         if (passed && display_test) {
             SceKernelFreeMemorySizeInfo before{},after{};
@@ -546,6 +547,7 @@ int main(int argc,char **argv)
                 SceDisplayFrameBuf submitted{},current{};
                 submitted.size=current.size=sizeof(submitted);
                 passed=passed && sceDisplayGetFrameBuf(&submitted,SCE_DISPLAY_SETBUF_IMMEDIATE)>=0;
+                loading_art.reset();
                 vr_screen_close(window,renderer);
                 passed=passed && sceDisplayGetFrameBuf(&current,SCE_DISPLAY_SETBUF_IMMEDIATE)>=0 &&
                     current.base!=submitted.base;

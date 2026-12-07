@@ -1,0 +1,428 @@
+--- a/src/host/main.cpp
++++ b/src/host/main.cpp
+@@ -29,6 +29,7 @@
+ #include "../rt/rec_rt.h"
+ #ifdef M1_NATIVE
+ #include "../rt/native.h"
++#include "display_rate.h"
+ #endif
+ #include <SDL3/SDL.h>
+ #ifdef _WIN32
+@@ -241,6 +242,11 @@
+ 	return root;
+ }
+ 
++static std::string scale_label(int scale)
++{
++    return std::to_string(scale) + "x (" + std::to_string(scale * model1::SCREEN_H) + " lines)";
++}
++
+ static menu_page make_display_menu(display_menu_actions actions)
+ {
+ 	auto shared = std::make_shared<display_menu_actions>(std::move(actions));
+@@ -271,7 +277,7 @@
+ 
+ 	menu_page quality{"Quality", "", {}};
+ 	quality.items.push_back({"Render scale",
+-		"How sharp the 3D is. 1x is the original arcade resolution; higher is sharper but needs a faster computer. (F5)",
++		"1x is the cabinet raster. 2x to 6x increase 3D detail. For 4K, use 6x in fullscreen on a 3840 x 2160 display. (F5)",
+ 		[shared] { return shared->render_scale(); },
+ 		[shared](int d) { shared->change_render_scale(d); }});
+ 	quality.items.push_back({"Antialiasing",
+@@ -375,12 +381,12 @@
+ 
+ const char *host_title()
+ {
+-	return game::get(host_game()).display_name.data();
++	return host_game().name == "vr" ? "Virtua Racing Linked" : game::get(host_game()).display_name.data();
+ }
+ 
+ std::string host_app_name()
+ {
+-	return std::string(host_title()) + " Recomp";
++	return host_game().name == "vr" ? host_title() : std::string(host_title()) + " Recomp";
+ }
+ 
+ struct pad_state
+@@ -613,7 +619,7 @@
+ 						return k.dpad && pad && b != SDL_GAMEPAD_BUTTON_INVALID && SDL_GetGamepadButton(pad, b);
+ 					};
+ 					value = game_part.analog_key_input(m, int(channel), held(k.low), held(k.high), value,
+-						ctl[p].standard_steering);
++						ctl[p].standard_steering && (!pad || SDL_GetJoystickType(SDL_GetGamepadJoystick(pad)) != SDL_JOYSTICK_TYPE_WHEEL));
+ 				}
+ 			}
+ 			m.set_analog_input(int(channel), profile.analog_port(channel, value));
+@@ -687,7 +693,7 @@
+ // with the game's own (its game_host's).
+ struct settings
+ {
+-	int scale = 2, aspect = 0, volume = 100, music = 100, effects = 100, aa = 1, filter = 0;
++	int scale = 1, aspect = 0, volume = 100, music = 100, effects = 100, aa = 1, filter = 0;
+ 	int crt_colours = 0, brightness = 100, gamma = 100;   // the picture's colours: an arcade monitor's (crt::PRESETS), the player's brightness and gamma (%)
+ 	int renderer3d = 2;     // the 3D's renderer: 0 the CPU, 1 the GPU, 2 Auto (whichever is quicker here)
+ 	int graphics = 0;   // Windows GPU driver, from the next start: Auto or Direct3D 12
+@@ -1078,14 +1084,15 @@
+ 	// A window can move to a different output or the system can switch modes.
+ 	int picture_rate(int requested, Uint64 now)
+ 	{
+-		if (now >= next_mode_check) {
++		if (now >= next_mode_check || requested != last_requested_fps) {
++			last_requested_fps = requested;
+ 			next_mode_check = now + 1000000000ull;
+-			const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+-			refresh = mode ? int(std::lround(mode->refresh_rate)) : 0;
++			refresh = int(std::lround(handheld_display_rate(window, requested)));
+ 		}
+ 		return refresh > 0 ? std::min(requested,refresh) : requested;
+ 	}
+ 	Uint64 next_mode_check = 0;
++	int last_requested_fps = 0;
+ 	int refresh = 0;
+ 	~local_display()
+ 	{
+@@ -1206,7 +1213,7 @@
+ 		std::filesystem::create_directories(c.dir, ec);
+ 		if (ec) { fprintf(stderr, "two cabinets: cannot create %s: %s\n", c.dir.c_str(), ec.message().c_str()); return false; }
+ 		for (int slot = 0; slot < 2; slot++) c.config.ctl[slot] = player_controls::defaults(slot, c.game->controls());
+-		c.config.fps = game::get_video(host_game()).default_fps;
++		c.config.fps = host_game().name == "vr" ? 60 : game::get_video(host_game()).default_fps;
+ 		if (getenv("SteamDeck")) { c.config.fullscreen = true; c.config.aspect = 2; }
+ 		// Additional players use controllers or explicitly assigned keys, not duplicate defaults.
+ 		c.config.ctl[0] = local_controls_defaults(p, c.game->controls());
+@@ -2065,7 +2072,7 @@
+ 		actions.push_page = [&](menu_page page) { join_overlay.push(std::move(page)); };
+ 		actions.back_item = back_item;
+ 		actions.picture_shape_help = cabinets[0]->game->picture_shape_help();
+-		actions.render_scale = [&] { return std::to_string(cabinets[0]->config.scale) + "x"; };
++		actions.render_scale = [&] { return scale_label(cabinets[0]->config.scale); };
+ 		actions.change_render_scale = [&](int direction) {
+ 			for (int p = 0; p < cabinet_count; p++)
+ 				cabinets[p]->config.scale = std::clamp(cabinets[p]->config.scale + direction, 1, 6);
+@@ -4378,9 +4385,8 @@
+ 		const uint64_t fps_now = SDL_GetTicksNS();
+ 		if (on_demand && fps_now - fps_started >= 500000000ull) {
+ 			if (cabinets[0]->config.show_fps) {
+-				char text[32];
+-				snprintf(text, sizeof text, "%d FPS", int(std::lround(fps_presents * 1e9 / double(fps_now - fps_started))));
+-				join_overlay.set_fps(text);
++				const int fps = int(std::lround(fps_presents * 1e9 / double(fps_now - fps_started)));
++				join_overlay.set_fps(handheld_fps_label(fps, cabinets[0]->display->refresh));
+ 			} else join_overlay.set_fps("");
+ 			fps_presents = 0;
+ 			fps_started = fps_now;
+@@ -4547,6 +4553,13 @@
+ 	const bool free_cam_supported = host_game().name == "vr" || host_game().name == "swa" ||
+ 		host_game().name == "wingwar";
+ 	const control_profile &controls = game_part.controls();
++#if !defined(__ANDROID__)
++    if (const char *base = SDL_GetBasePath()) {
++        const auto mappings = std::filesystem::path(base) / "wheel-mappings.txt";
++        if (std::filesystem::is_regular_file(mappings))
++            SDL_AddGamepadMappingsFromFile(mappings.string().c_str());
++    }
++#endif
+ 	std::string dir = "build/" + std::string(host_game().name);
+ 	// A package can keep preassembled regions beside the program.
+ 	if (const char *base = SDL_GetBasePath()) {
+@@ -4795,8 +4808,8 @@
+ 	// The first run's render scale: 2x everywhere (the pictures are drawn on the CPU, and a thread
+ 	// count says little about how fast it is); the menu goes higher. Steam sets SteamDeck=1 on the
+ 	// Deck: fullscreen, 16:10.
+-	cfg.scale = 2;
+-	cfg.fps = game::get_video(host_game()).default_fps;
++	cfg.scale = 1;
++	cfg.fps = host_game().name == "vr" ? 60 : game::get_video(host_game()).default_fps;
+ 	if (getenv("SteamDeck")) { cfg.fullscreen = true; cfg.aspect = 2; }
+ 	for (int p = 0; p < 2; p++)
+ 		cfg.ctl[p] = player_controls::defaults(p, controls);
+@@ -5871,7 +5884,7 @@
+ 		actions.push_page = [&](menu_page p) { menu.push(std::move(p)); };
+ 		actions.back_item = back_item;
+ 		actions.picture_shape_help = game_part.picture_shape_help();
+-		actions.render_scale = [&] { return std::to_string(cfg.scale) + "x"; };
++		actions.render_scale = [&] { return scale_label(cfg.scale); };
+ 		actions.change_render_scale = [&](int d) { player_scale_to(std::clamp(cfg.scale + d, 1, 6)); };
+ 		actions.antialiasing = [&] {
+ 			return cfg.aa == 0 ? std::string("Low") :
+@@ -7163,9 +7176,11 @@
+ 			double &screen_hz = screen_hz_now;
+ 			bool &vsync_on = vsync_now;
+ 			{ static uint64_t hz_t = 0;
+-			  if (SDL_GetTicksNS() - hz_t > 1000000000ull) {
++			  static int last_requested_fps = 0;
++			  if (last_requested_fps != cfg.fps || SDL_GetTicksNS() - hz_t > 1000000000ull) {
++				  last_requested_fps = cfg.fps;
+ 				  hz_t = SDL_GetTicksNS();
+-				  if (const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win))) screen_hz = dm->refresh_rate;
++				  screen_hz = handheld_display_rate(win, cfg.fps);
+ 				  int v = 0;
+ 				  vsync_on = SDL_GetRenderVSync(ren, &v) && v != 0;
+ 			  } }
+@@ -7408,7 +7423,7 @@
+ 				fprintf(stderr, "the notice: Drawing on the CPU: %s\n", cpu_why.c_str());   // (in the log too: what the player was told)
+ 			}
+ 			if (now - since >= 500000000) {
+-				menu.set_fps(cfg.show_fps ? std::to_string(int(std::lround(shown * 1e9 / double(now - since)))) + " FPS" : "");
++				menu.set_fps(cfg.show_fps ? handheld_fps_label(int(std::lround(shown * 1e9 / double(now - since))), int(std::lround(screen_hz_now))) : "");
+ 				shown = 0; since = now;
+ 			}
+ 		}
+--- a/tools/android/app/src/main/java/recomp/vr1/android/GameActivity.java
++++ b/tools/android/app/src/main/java/recomp/vr1/android/GameActivity.java
+@@ -4,19 +4,59 @@
+ import android.content.pm.PackageManager;
+ import android.hardware.input.InputManager;
+ import android.net.wifi.WifiManager;
++import android.os.Build;
+ import android.os.Bundle;
++import android.view.Surface;
++import android.view.SurfaceHolder;
++import android.view.WindowManager;
+ import android.util.Log;
+ import android.view.InputDevice;
+ import android.view.View;
+ import android.view.ViewGroup;
+ 
+ import org.libsdl.app.SDLActivity;
++import org.libsdl.app.SDLSurface;
+ 
+ public class GameActivity extends SDLActivity implements InputManager.InputDeviceListener {
+     private InputManager inputManager;
+     private TouchControls touchControls;
+     private boolean resumed, menuOpen;
+     private boolean lanDiscovery;
++    private volatile int requestedFrameRate;
++
++    // SDL's native render thread reads the display rate that Android grants to this app.
++    public float refreshForGameRate(int fps) {
++        if (requestedFrameRate != fps) {
++            requestedFrameRate = fps;
++            runOnUiThread(() -> applyGameFrameRate(getNativeSurface()));
++        }
++        return getWindowManager().getDefaultDisplay().getRefreshRate();
++    }
++
++    private void applyGameFrameRate(Surface surface) {
++        int fps = requestedFrameRate;
++        if (fps == 0 || surface == null || !surface.isValid()) return;
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
++            surface.setFrameRate(fps, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
++        } else {
++            WindowManager.LayoutParams params = getWindow().getAttributes();
++            if (params.preferredRefreshRate != fps) {
++                params.preferredRefreshRate = fps;
++                getWindow().setAttributes(params);
++            }
++        }
++    }
++
++    @Override
++    protected SDLSurface createSDLSurface(Context context) {
++        return new SDLSurface(context) {
++            @Override
++            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
++                super.surfaceChanged(holder, format, width, height);
++                applyGameFrameRate(holder.getSurface());
++            }
++        };
++    }
+     private WifiManager.MulticastLock multicastLock;
+ 
+     @Override
+@@ -34,6 +74,7 @@
+     protected void onResume() {
+         super.onResume();
+         resumed = true;
++        applyGameFrameRate(getNativeSurface());
+         updateTouchControls();
+         updateLanDiscovery();
+     }
+--- /dev/null
++++ b/src/host/display_rate.h
+@@ -0,0 +1,38 @@
++#pragma once
++
++#include <SDL3/SDL.h>
++#include <string>
++#ifdef __ANDROID__
++#include <jni.h>
++#endif
++
++// Called when the picture setting changes and once a second to track Android's decision.
++inline float handheld_display_rate(SDL_Window *window, int target_fps)
++{
++#ifdef __ANDROID__
++    auto *env = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
++    auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
++    if (env && activity) {
++        jclass cls = env->GetObjectClass(activity);
++        jmethodID method = cls ? env->GetMethodID(cls, "refreshForGameRate", "(I)F") : nullptr;
++        float hz = method ? env->CallFloatMethod(activity, method, jint(target_fps)) : 0;
++        if (env->ExceptionCheck()) {
++            env->ExceptionDescribe();
++            env->ExceptionClear();
++            hz = 0;
++        }
++        if (cls) env->DeleteLocalRef(cls);
++        env->DeleteLocalRef(activity);
++        if (hz > 0) return hz;
++    }
++#endif
++    const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
++    return mode ? mode->refresh_rate : 0;
++}
++
++inline std::string handheld_fps_label(int fps, int display_hz)
++{
++    std::string label = std::to_string(fps) + " FPS";
++    if (display_hz > 0) label += " / " + std::to_string(display_hz) + " Hz";
++    return label;
++}
+--- a/src/rt/rec_rt.cpp
++++ b/src/rt/rec_rt.cpp
+@@ -3,6 +3,9 @@
+ // coroutine that hands control back at the end of each slice, and a fallback to the
+ // interpreter for code the recompiler didn't reach.
+ #include "rec_rt.h"
++#if defined(__linux__) || defined(__ANDROID__)
++#include "cabinet_stack.h"
++#endif
+ #include "coro.h"
+ #if defined(__vita__) || defined(VR_TEST_HOST_STACK)
+ #include "vita_host_stack.h"
+@@ -32,7 +35,11 @@
+ #ifdef __vita__
+ 	std::span<uint8_t> game_stack;
+ #else
++	#if defined(__linux__) || defined(__ANDROID__)
++	CabinetStack game_stack;
++#else
+ 	std::vector<uint8_t> game_stack;
++#endif
+ #endif
+ 	std::string entries_path;
+ 	std::set<uint32_t> logged;
+@@ -235,7 +242,11 @@
+ #ifdef __vita__
+ 	if (active->game_stack.empty()) std::abort();
+ #else
++	#if defined(__linux__) || defined(__ANDROID__)
++	active->game_stack.reset();
++#else
+ 	active->game_stack.assign(256 << 20, 0);
++#endif
+ #endif
+ 	coro_init(&active->game_ctx, active->game_stack.data(), active->game_stack.size(), game_main, nullptr);
+ }
+@@ -244,7 +255,11 @@
+ {
+ 	c.own_cycles();
+ #ifndef __vita__
++	#if defined(__linux__) || defined(__ANDROID__)
++	active->game_stack.release();
++#else
+ 	std::vector<uint8_t>().swap(active->game_stack);
++#endif
+ #endif
+ 	active->cpu = nullptr;
+ 	cpu = nullptr;
+--- /dev/null
++++ b/src/rt/cabinet_stack.h
+@@ -0,0 +1,46 @@
++#pragma once
++
++#include <cstddef>
++#include <stdexcept>
++#include <system_error>
++#include <cerrno>
++#include <sys/mman.h>
++#include <unistd.h>
++
++// A suspended arcade CPU owns its own stack. Anonymous pages are committed only
++// when used. Both end pages stay inaccessible between coroutine switches.
++class CabinetStack {
++public:
++    CabinetStack() = default;
++    CabinetStack(const CabinetStack &) = delete;
++    CabinetStack &operator=(const CabinetStack &) = delete;
++    ~CabinetStack() { release(); }
++
++    void reset() {
++        release();
++        const long page_size = sysconf(_SC_PAGESIZE);
++        if (page_size <= 0) throw std::runtime_error("Cannot determine game stack page size");
++        page_ = static_cast<size_t>(page_size);
++        const size_t mapped = capacity + 2 * page_;
++        void *area = mmap(nullptr, mapped, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++        if (area == MAP_FAILED) throw std::system_error(errno, std::generic_category(), "reserve game stack");
++        base_ = static_cast<char *>(area);
++        if (mprotect(data(), capacity, PROT_READ | PROT_WRITE) < 0) {
++            const int error = errno;
++            release();
++            throw std::system_error(error, std::generic_category(), "enable game stack");
++        }
++    }
++    void release() {
++        if (base_) munmap(base_, capacity + 2 * page_);
++        base_ = nullptr;
++    }
++    bool empty() const { return base_ == nullptr; }
++    char *data() const { return base_ ? base_ + page_ : nullptr; }
++    size_t size() const { return capacity; }
++
++private:
++    static constexpr size_t capacity = 256u << 20;
++    char *base_ = nullptr;
++    size_t page_ = 0;
++};
+--- a/tools/android/app/build.gradle
++++ b/tools/android/app/build.gradle
+@@ -27,7 +27,7 @@
+ def nativeVersion = androidVersionName == null ? gitOutput(['describe', '--tags', '--always']) : androidVersionName
+ def nativeCommit = gitOutput(['rev-parse', '--short', 'HEAD'])
+ def games = [
+-    vr:      [title: 'Virtua Racing', applicationId: 'recomp.vr1.android', io: 'model1io.zip', log: 'virtua-racing-log.txt'],
++    vr:      [title: 'Virtua Racing Linked', applicationId: 'org.virtua.linked.racing', io: 'model1io.zip', log: 'virtua-racing-log.txt'],
+     swa:     [title: 'Star Wars Arcade', applicationId: 'recomp.swa.android', io: 'model1io.zip', log: 'swa-log.txt'],
+     wingwar: [title: 'Wing War', applicationId: 'recomp.wingwar.android', io: 'model1io2.zip', log: 'wingwar-log.txt'],
+ ]
+@@ -63,15 +63,15 @@
+     defaultConfig {
+         minSdk 26
+         targetSdk 35
+-        versionCode androidVersionCode == null ? 1 : androidVersionCode.toInteger()
+-        versionName androidVersionName == null ? '0.1-dev' : androidVersionName
++        versionCode androidVersionCode == null ? 3 : androidVersionCode.toInteger()
++        versionName androidVersionName == null ? '0.97-rc' : androidVersionName
+         buildConfigField 'boolean', 'AUTO_START_GAME', 'false'
+         ndk {
+             abiFilters 'arm64-v8a'
+         }
+         externalNativeBuild {
+             cmake {
+-                arguments '-DANDROID_STL=c++_shared'
++                arguments '-DANDROID_STL=c++_shared', '-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -g0 -DNDEBUG', '-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O2 -g0 -DNDEBUG'
+                 arguments "-DM1_ANDROID_VERSION=${nativeVersion}", "-DM1_ANDROID_COMMIT=${nativeCommit}"
+                 targets 'main'
+             }
+@@ -83,7 +83,7 @@
+             create(id) {
+                 dimension 'game'
+                 applicationId game.applicationId
+-                manifestPlaceholders = [appLabel: "${game.title} Recomp"]
++                manifestPlaceholders = [appLabel: game.title]
+                 buildConfigField 'String', 'GAME_TITLE', "\"${game.title}\""
+                 buildConfigField 'String', 'GAME_ARCHIVE', "\"${id}.zip\""
+                 buildConfigField 'String', 'IO_ARCHIVE', "\"${game.io}\""
+--- a/tools/android/app/src/main/java/recomp/vr1/android/LauncherActivity.java
++++ b/tools/android/app/src/main/java/recomp/vr1/android/LauncherActivity.java
+@@ -41,7 +41,7 @@
+         int padding = (int) (24 * getResources().getDisplayMetrics().density);
+         layout.setPadding(padding, padding, padding, padding);
+         TextView title = new TextView(this);
+-        title.setText(BuildConfig.GAME_TITLE + " Recomp — Android prototype");
++        title.setText(BuildConfig.GAME_TITLE);
+         title.setTextSize(22);
+         layout.addView(title);
+         status = new TextView(this);

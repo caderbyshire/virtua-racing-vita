@@ -1,0 +1,35 @@
+--- a/src/host/main.cpp
++++ b/src/host/main.cpp
+@@ -390,6 +390,14 @@
+ 	return host_game().name == "vr" ? host_title() : std::string(host_title()) + " Recomp";
+ }
+ 
++static bool uses_wheel(SDL_Gamepad *pad)
++{
++    if (!pad) return false;
++    const char *name = SDL_GetGamepadName(pad);
++    return SDL_GetJoystickType(SDL_GetGamepadJoystick(pad)) == SDL_JOYSTICK_TYPE_WHEEL ||
++           (name && !strcmp(name, "VR Linked wheel"));
++}
++
+ struct pad_state
+ {
+ 	bool back_was = false, back_combo = false, start_was = false;
+@@ -620,7 +628,7 @@
+ 						return k.dpad && pad && b != SDL_GAMEPAD_BUTTON_INVALID && SDL_GetGamepadButton(pad, b);
+ 					};
+ 					value = game_part.analog_key_input(m, int(channel), held(k.low), held(k.high), value,
+-						ctl[p].standard_steering && (!pad || SDL_GetJoystickType(SDL_GetGamepadJoystick(pad)) != SDL_JOYSTICK_TYPE_WHEEL));
++						ctl[p].standard_steering && !uses_wheel(pad));
+ 				}
+ 			}
+ 			m.set_analog_input(int(channel), profile.analog_port(channel, value));
+@@ -4566,7 +4574,7 @@
+         const auto mappings = std::filesystem::path(base) / "wheel-mappings.txt";
+         std::error_code ec;
+         if (std::filesystem::is_regular_file(mappings, ec))
+-            SDL_AddGamepadMappingsFromFile(mappings.string().c_str());
++            SDL_SetHint(SDL_HINT_GAMECONTROLLERCONFIG_FILE, mappings.string().c_str());
+     }
+ #endif
+ 	std::string dir = "build/" + std::string(host_game().name);

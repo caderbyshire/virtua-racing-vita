@@ -1,0 +1,94 @@
+--- a/src/host/cabinet_display.h
++++ b/src/host/cabinet_display.h
+@@ -2,6 +2,32 @@
+ #include <SDL3/SDL.h>
+ #include <algorithm>
+ #include <cmath>
++#include <vector>
++
++// The filter is drawn at output resolution, independently for every cabinet.
++inline std::vector<float> screen_filter_rows(int height, bool crt)
++{
++	const float pixels_per_line = height / 384.0f;
++#ifdef __ANDROID__
++	// A handheld viewport can be smaller than two pixels per arcade line.
++	// Use a two-pixel pattern there, including in a split-screen viewport.
++	const int period = std::max(2, int(std::lround(pixels_per_line)));
++	const float strength = period == 2 ? 0.65f : 1.0f;
++#else
++	const int period = std::max(1, int(std::lround(pixels_per_line)));
++	const float strength = std::clamp((pixels_per_line - 1.5f) / 1.5f, 0.0f, 1.0f);
++#endif
++	const float depth = (crt ? 0.45f : 0.6f) * strength;
++	std::vector<float> rows(height);
++	for (int y = 0; y < height; y++) {
++		// Whole output pixels keep the bands even. At a two-pixel period
++		// sample the dark and light rows, instead of two equal midpoints.
++		const float phase = period == 2 ? float(y % 2) * 0.5f :
++			(float(y % period) + 0.5f) / float(period);
++		rows[y] = 1 - depth * (1 - std::sin(phase * 3.14159265f));
++	}
++	return rows;
++}
+ 
+ enum class cabinet_layout { windows, side_by_side, top_bottom };
+ 
+--- a/src/host/main.cpp
++++ b/src/host/main.cpp
+@@ -303,8 +303,14 @@
+ 	quality.items.push_back(shared->back_item());
+ 
+ 	menu_page screen{"Screen filter and colours", "", {}};
+-	screen.items.push_back({"Screen filter",
+-		"Scanlines adds the dark lines between the arcade monitor's rows. CRT adds those, the monitor's red, green and blue stripes, and slightly darker corners. The lines need a large window or fullscreen to show.",
++	static constexpr char filter_help[] =
++		"Scanlines adds the dark lines between the arcade monitor's rows. CRT adds those, the monitor's red, green and blue stripes, and slightly darker corners."
++#ifdef __ANDROID__
++		" On small screens the filter uses alternating pixel rows.";
++#else
++		" The lines need a large window or fullscreen to show.";
++#endif
++	screen.items.push_back({"Screen filter", filter_help,
+ 		[shared] { return shared->screen_filter(); },
+ 		[shared](int d) { shared->change_screen_filter(d); }});
+ 	screen.items.push_back({"CRT colours",
+@@ -1866,16 +1866,7 @@
+ 			display.glass_h[player] = h;
+ 			display.glass_kind[player] = kind;
+ 			const bool crt = kind == 2;
+-			const float per_line = h / 384.0f;
+-			const float depth = (crt ? 0.45f : 0.6f) *
+-				std::clamp((per_line - 1.5f) / 1.5f, 0.0f, 1.0f);
+-			const int period = std::max(1, int(std::lround(per_line)));
+-			std::vector<float> rows(h);
+-			for (int y = 0; y < h; y++) {
+-				const float f = period == 2 ? float(y % 2) * 0.5f :
+-					(float(y % period) + 0.5f) / float(period);
+-				rows[y] = 1 - depth * (1 - std::sin(f * 3.14159265f));
+-			}
++			const auto rows = screen_filter_rows(h, crt);
+ 			auto glass_at = [&](int x, int y, float rgb[3]) {
+ 				rgb[0] = rgb[1] = rgb[2] = rows[y];
+ 				if (!crt) return;
+@@ -5665,20 +5656,7 @@
+ 			if (!glass) return;
+ 			glass_w = w; glass_h = h; glass_kind = cfg.filter;
+ 			const bool crt = cfg.filter == 2;
+-			// the lines want a couple of pixels each to show: they fade in from 1.5 to 3 per line
+-			const float per_line = h / 384.0f;
+-			const float depth = (crt ? 0.45f : 0.6f) * std::clamp((per_line - 1.5f) / 1.5f, 0.0f, 1.0f);
+-			// The lines are a whole number of screen pixels apart: the picture's lines to the nearest,
+-			// so every line looks the same. Sampled at a fraction of a line apart (the Deck's 800-pixel
+-			// screen: 2.08 pixels a line), the pattern beat into uneven bands every dozen lines. At a
+-			// whole number of pixels a line this is the picture's own lines, as before; two pixels a
+-			// line: a bright row and a dark one.
+-			const int period = std::max(1, int(std::lround(per_line)));
+-			std::vector<float> row(h);
+-			for (int y = 0; y < h; y++) {
+-				const float f = period == 2 ? float(y % 2) * 0.5f : (float(y % period) + 0.5f) / float(period);
+-				row[y] = 1 - depth * (1 - std::sin(f * 3.14159265f));   // 1 mid-line, darker at its edges
+-			}
++			const auto row = screen_filter_rows(h, crt);
+ 			auto glass_at = [&](int x, int y, float rgb[3]) {
+ 				rgb[0] = rgb[1] = rgb[2] = row[y];
+ 				if (!crt) return;

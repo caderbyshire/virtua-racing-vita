@@ -1,0 +1,248 @@
+diff --git i/tests/android_touch_controller_test.cpp w/tests/android_touch_controller_test.cpp
+index 1fa06a7..29284ed 100644
+--- i/tests/android_touch_controller_test.cpp
++++ w/tests/android_touch_controller_test.cpp
+@@ -50,6 +50,17 @@ int main()
+ 		game::vr::CONTROLS.right_stick_input(inputs, 0, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY));
+ 		assert(bool(inputs[1] & game::vr::CAMERA_REAR_INPUT) == (y >= 0.5f));
+ 	}
++	// Switch directly from full throttle to progressive braking, then lift.
++	for (float pedal : { 0.25f, 0.5f, 1.0f, -0.25f, -1.0f, 0.0f }) {
++		float brake = pedal < 0 ? -pedal : 0;
++		float gas = pedal > 0 ? pedal : 0;
++		android_touch_set_state(true, 0, {0.5f, 0, 0, 0, brake, gas}, true);
++		android_touch_update();
++		SDL_UpdateJoysticks();
++		assert(std::abs(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) - brake * 32767) < 2);
++		assert(std::abs(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) - gas * 32767) < 2);
++		assert(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX) > 16000);
++	}
+ 	android_touch_set_state(true, 0, {0, 0.75f, 0, -0.5f, 0, 0});
+ 	android_touch_update();
+ 	SDL_UpdateJoysticks();
+diff --git i/tools/android/app/src/main/cpp/touch_controller.cpp w/tools/android/app/src/main/cpp/touch_controller.cpp
+index 6c08759..85c02cb 100644
+--- i/tools/android/app/src/main/cpp/touch_controller.cpp
++++ w/tools/android/app/src/main/cpp/touch_controller.cpp
+@@ -56,10 +56,13 @@ void android_touch_set_state(bool enabled, unsigned buttons, std::array<float, 6
+ 		for (int button = 0; button < SDL_GAMEPAD_BUTTON_COUNT; ++button)
+ 			if ((buttons & (1u << button)) && !(state.buttons & (1u << button)))
+ 				pending_buttons |= 1u << button;
+-		for (int trigger = 0; trigger < 2; ++trigger)
+-			if (axes[SDL_GAMEPAD_AXIS_LEFT_TRIGGER + trigger] >= 0.99f
+-					&& state.axes[SDL_GAMEPAD_AXIS_LEFT_TRIGGER + trigger] < 0.99f)
+-				pending_triggers |= 1u << trigger;
++		// Flight games use trigger taps to fire. Racing pedals always follow the thumb.
++		if (!vr_stick) {
++			for (int trigger = 0; trigger < 2; ++trigger)
++				if (axes[SDL_GAMEPAD_AXIS_LEFT_TRIGGER + trigger] >= 0.99f
++						&& state.axes[SDL_GAMEPAD_AXIS_LEFT_TRIGGER + trigger] < 0.99f)
++					pending_triggers |= 1u << trigger;
++		}
+ 	}
+ 	state = {enabled, buttons, axes};
+ }
+diff --git i/tools/android/app/src/main/java/recomp/vr1/android/TouchControls.java w/tools/android/app/src/main/java/recomp/vr1/android/TouchControls.java
+index 255c92a..ceca742 100644
+--- i/tools/android/app/src/main/java/recomp/vr1/android/TouchControls.java
++++ w/tools/android/app/src/main/java/recomp/vr1/android/TouchControls.java
+@@ -18,14 +18,17 @@ final class TouchControls extends View {
+     private static final int SOUTH = 0, EAST = 1, WEST = 2, NORTH = 3;
+     private static final int BACK = 4, START = 6, DPAD_UP = 11;
+     private static final int STICK = -1, THROTTLE = -2, LEFT_TRIGGER = -3;
+-    private static final int RIGHT_TRIGGER = -4;
++    private static final int RIGHT_TRIGGER = -4, PEDALS = -5;
+     private static final String GAME = BuildConfig.GAME_ARCHIVE;
++    private static final boolean DRIVING = GAME.equals("vr.zip");
++    private static final Typeface LABEL_FONT = Typeface.create(Typeface.DEFAULT, Typeface.BOLD);
+ 
+     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+     private final ArrayList<Control> controls = new ArrayList<>();
+     private final SparseArray<Pointer> pointers = new SparseArray<>();
+     private boolean active, menu, pcMode = true;
+     private float throttle = GAME.equals("swa.zip") ? 0.5f : 0;
++    private float steering, pedal;
+     private int insetLeft, insetTop, insetRight, insetBottom;
+ 
+     private static final class Control {
+@@ -43,10 +46,21 @@ final class TouchControls extends View {
+         }
+ 
+         boolean contains(float px, float py) {
+-            if (action == THROTTLE)
++            if (action == THROTTLE || action == PEDALS)
+                 return Math.abs(px - x) <= radius && Math.abs(py - y) <= height / 2;
+             return Math.hypot(px - x, py - y) <= radius * (action == STICK ? 1.15f : 1.0f);
+         }
++
++        float pedalTravel() {
++            return height / 2 - radius * 0.8f;
++        }
++
++        float pedalAt(float py) {
++            float position = (y - py) / pedalTravel();
++            // Give the resting thumb a small coasting zone, then scale to full travel.
++            float magnitude = Math.max(0, Math.min(1, (Math.abs(position) - 0.07f) / 0.93f));
++            return Math.copySign(magnitude, position);
++        }
+     }
+ 
+     private static final class Pointer {
+@@ -130,7 +144,7 @@ final class TouchControls extends View {
+         if (menu || w == 0 || h == 0) return;
+         float left = insetLeft, right = left + w, top = insetTop;
+         float r = h * 0.065f;
+-        add("STICK", STICK, left + h * (GAME.equals("vr.zip") ? 0.24f : 0.27f),
++        add("STICK", STICK, left + h * (DRIVING ? 0.24f : 0.27f),
+                 top + h * 0.78f, h * 0.17f);
+         float utilityRadius = r * 0.8f;
+         float utilityOffset = h * (pcMode ? 0.085f : 0.17f);
+@@ -141,11 +155,11 @@ final class TouchControls extends View {
+         add("MENU", BACK, centre + utilityOffset, top + h * 0.09f, utilityRadius);
+         add("VIEW", NORTH, right - h * 0.12f, top + h * 0.30f, r);
+ 
+-        if (GAME.equals("vr.zip")) {
+-            action("GAS", RIGHT_TRIGGER, 0, 0, right, top, h, r);
+-            action("BRAKE", LEFT_TRIGGER, 1, 0, right, top, h, r);
+-            action("SHIFT+", SOUTH, 0, 1, right, top, h, r);
+-            action("SHIFT-", EAST, 1, 1, right, top, h, r);
++        if (DRIVING) {
++            controls.add(new Control("", PEDALS, right - h * 0.14f, top + h * 0.73f,
++                    h * 0.084f, h * 0.44f));
++            add("SHIFT+", SOUTH, right - h * 0.34f, top + h * 0.67f, r);
++            add("SHIFT-", EAST, right - h * 0.34f, top + h * 0.84f, r);
+         } else {
+             controls.add(new Control("THROTTLE", THROTTLE, right - h * 0.48f,
+                     top + h * 0.72f, h * 0.055f, h * 0.38f));
+@@ -165,12 +179,73 @@ final class TouchControls extends View {
+                 top + h * (0.88f - row * 0.15f), radius);
+     }
+ 
++    private void drawWheel(Canvas canvas, Control c) {
++        float r = c.radius * 0.94f;
++        canvas.save();
++        canvas.rotate(steering * 115, c.x, c.y);
++        canvas.translate(c.x, c.y);
++        paint.setStyle(Paint.Style.STROKE);
++        paint.setStrokeCap(Paint.Cap.ROUND);
++        paint.setColor(Color.argb(58, 12, 19, 27));
++        paint.setStrokeWidth(r * 0.15f);
++        canvas.drawCircle(0, 0, r, paint);
++        paint.setColor(Color.argb(105, 228, 240, 248));
++        paint.setStrokeWidth(r * 0.066f);
++        canvas.drawCircle(0, 0, r, paint);
++        for (int spoke = 0; spoke < 3; spoke++) {
++            canvas.drawLine(0, r * 0.22f, 0, r * 0.95f, paint);
++            canvas.rotate(120);
++        }
++        canvas.drawCircle(0, 0, r * 0.22f, paint);
++        paint.setColor(Color.argb(170, 255, 201, 105));
++        paint.setStrokeWidth(r * 0.095f);
++        canvas.drawArc(-r, -r, r, r, -95, 10, false, paint);
++        paint.setStrokeCap(Paint.Cap.BUTT);
++        canvas.restore();
++    }
++
++    private void drawPedals(Canvas canvas, Control c) {
++        float r = c.radius, top = c.y - c.height / 2, bottom = c.y + c.height / 2;
++        float thumbY = c.y - pedal * c.pedalTravel();
++        paint.setStyle(Paint.Style.FILL);
++        paint.setColor(Color.argb(43, 12, 19, 27));
++        canvas.drawRoundRect(c.x - r, top, c.x + r, bottom, r, r, paint);
++        paint.setStyle(Paint.Style.STROKE);
++        paint.setColor(Color.argb(95, 222, 235, 245));
++        paint.setStrokeWidth(r * 0.046f);
++        canvas.drawRoundRect(c.x - r, top, c.x + r, bottom, r, r, paint);
++        canvas.drawLine(c.x, top + r, c.x, bottom - r, paint);
++        canvas.drawLine(c.x - r * 0.55f, c.y, c.x + r * 0.55f, c.y, paint);
++        int accent = pedal > 0 ? Color.argb(180, 132, 239, 180)
++                : pedal < 0 ? Color.argb(180, 255, 157, 134) : Color.argb(150, 228, 240, 248);
++        paint.setColor(accent);
++        paint.setStrokeWidth(r * 0.09f);
++        canvas.drawLine(c.x, c.y, c.x, thumbY, paint);
++        paint.setStyle(Paint.Style.FILL);
++        canvas.drawRoundRect(c.x - r * 0.55f, thumbY - r * 0.08f,
++                c.x + r * 0.55f, thumbY + r * 0.08f, r * 0.08f, r * 0.08f, paint);
++        paint.setColor(Color.argb(165, 231, 241, 250));
++        paint.setTypeface(LABEL_FONT);
++        paint.setTextAlign(Paint.Align.CENTER);
++        paint.setTextSize(r * 0.37f);
++        canvas.drawText("GAS", c.x, top + r * 0.59f, paint);
++        canvas.drawText("BRAKE", c.x, bottom - r * 0.34f, paint);
++    }
++
+     @Override
+     protected void onDraw(Canvas canvas) {
+         super.onDraw(canvas);
+         for (Control c : controls) {
++            if (DRIVING && c.action == STICK) {
++                drawWheel(canvas, c);
++                continue;
++            }
++            if (c.action == PEDALS) {
++                drawPedals(canvas, c);
++                continue;
++            }
+             paint.setStyle(Paint.Style.FILL);
+-            paint.setColor(Color.argb(115, 15, 23, 35));
++            paint.setColor(Color.argb(DRIVING ? 49 : 115, 15, 23, 35));
+             if (c.action == THROTTLE) {
+                 canvas.drawRoundRect(c.x - c.radius, c.y - c.height / 2,
+                         c.x + c.radius, c.y + c.height / 2, c.radius, c.radius, paint);
+@@ -179,7 +254,7 @@ final class TouchControls extends View {
+             } else {
+                 canvas.drawCircle(c.x, c.y, c.radius, paint);
+             }
+-            paint.setColor(Color.argb(180, 220, 235, 250));
++            paint.setColor(Color.argb(DRIVING ? 115 : 180, 220, 235, 250));
+             paint.setStyle(Paint.Style.STROKE);
+             paint.setStrokeWidth(Math.max(2, getHeight() * 0.003f));
+             if (c.action == THROTTLE)
+@@ -188,7 +263,8 @@ final class TouchControls extends View {
+             else
+                 canvas.drawCircle(c.x, c.y, c.radius, paint);
+             paint.setStyle(Paint.Style.FILL);
+-            paint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
++            paint.setTypeface(LABEL_FONT);
++            if (DRIVING) paint.setColor(Color.argb(165, 231, 241, 250));
+             paint.setTextAlign(Paint.Align.CENTER);
+             paint.setTextSize(c.action == THROTTLE ? getHeight() * 0.024f
+                     : Math.min(getHeight() * 0.032f, c.radius * 1.5f / Math.max(1, c.label.length() * 0.55f)));
+@@ -197,6 +273,7 @@ final class TouchControls extends View {
+             else if (c.action != STICK)
+                 canvas.drawText(c.label, c.x, c.y - (paint.ascent() + paint.descent()) / 2, paint);
+         }
++        if (DRIVING) return;
+         for (int i = 0; i < pointers.size(); i++) {
+             Pointer p = pointers.valueAt(i);
+             if (p.control.action != STICK) continue;
+@@ -243,6 +320,7 @@ final class TouchControls extends View {
+     private void sendState() {
+         int buttons = 0;
+         float lx = 0, ly = 0, ry = 0, lt = 0, rt = 0;
++        pedal = 0;
+         if (active && !menu) {
+             if (GAME.equals("swa.zip")) ry = 1 - 2 * throttle;
+             else if (GAME.equals("wingwar.zip")) rt = throttle;
+@@ -253,14 +331,19 @@ final class TouchControls extends View {
+             if (c.action == STICK) {
+                 float x = (p.x - c.x) / c.radius, y = (p.y - c.y) / c.radius;
+                 float scale = Math.max(1, (float) Math.hypot(x, y));
+-                lx = x / scale;
++                lx = DRIVING ? Math.max(-1, Math.min(1, x)) : x / scale;
+                 ly = y / scale;
++            } else if (c.action == PEDALS) {
++                pedal = c.pedalAt(p.y);
++                rt = Math.max(0, pedal);
++                lt = Math.max(0, -pedal);
+             } else if (c.action != THROTTLE && c.contains(p.x, p.y)) {
+                 if (c.action >= 0) buttons |= 1 << c.action;
+                 else if (c.action == LEFT_TRIGGER) lt = 1;
+                 else if (c.action == RIGHT_TRIGGER) rt = 1;
+             }
+         }
+-        nativeSetState(active, buttons, lx, ly, 0, ry, lt, rt, GAME.equals("vr.zip"));
++        steering = lx;
++        nativeSetState(active, buttons, lx, ly, 0, ry, lt, rt, DRIVING);
+     }
+ }
