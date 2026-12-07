@@ -23,15 +23,22 @@ checkout="$source_dir/reference/model1-recomps"
 mkdir -p "$checkout" "$output/build"
 cp -a --reflink=auto "$release/native" "$release/tools" "$source_dir/"
 cp -a --reflink=auto "$reference/src" "$reference/third_party" "$checkout/"
-ln -s "$reference/assets" "$checkout/assets"
-ln -s "$reference/tools" "$checkout/tools"
+share_tree() {
+    if [ "${VR_WINDOWS_NATIVE:-0}" = 1 ]; then
+        cp -R "$1" "$2"
+    else
+        ln -s "$1" "$2"
+    fi
+}
+share_tree "$reference/assets" "$checkout/assets"
+share_tree "$reference/tools" "$checkout/tools"
 # Pin the desktop LAN fingerprint to the prepared 00.96 checkout. A copied
 # source tree has no git metadata for the upstream Makefile to discover.
 sed -nE 's/^#define (M1_VERSION|M1_DATE|M1_COMMIT) "(.*)"$/\1 ?= \2/p' "$reference/build/obj/version.h" > "$checkout/Makefile"
 cat "$reference/Makefile" >> "$checkout/Makefile"
 mkdir -p "$checkout/build/obj"
 cp "$reference/build/obj/version.h" "$checkout/build/obj/"
-ln -s "$reference/build/vr" "$checkout/build/vr"
+share_tree "$reference/build/vr" "$checkout/build/vr"
 cp -a --reflink=auto "$reference/build/musashi" "$checkout/build/"
 if [ -d "$reference/build/gen" ]; then
     cp -a --reflink=auto "$reference/build/gen" "$checkout/build/"

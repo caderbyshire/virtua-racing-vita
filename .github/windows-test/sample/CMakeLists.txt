@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+project(native_builder_check C)
+include("${VITASDK}/share/vita.cmake")
+find_package(SDL3 CONFIG REQUIRED)
+add_executable(check main.c)
+target_link_libraries(check PRIVATE SDL3::SDL3)
+vita_create_self(check.self check)
+vita_create_vpk(check.vpk NATIVE001 check.self NAME "Windows builder check")

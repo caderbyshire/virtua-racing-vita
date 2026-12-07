@@ -12,35 +12,6 @@ if ($LASTEXITCODE -ne 1 -or $message -notmatch 'vr.zip and model1io.zip') {
     throw "Missing-ROM guidance failed: $message"
 }
 
-# Stand in for the WSL process at the OS boundary. No game ROM is used in CI.
-$wsl = @'
-using System;
-using System.IO;
-public class WslBoundary {
-    public static int Main(string[] args) {
-        if (args.Length == 4 && args[0] == "-d" && args[1] == "Ubuntu" && args[3] == "/bin/true") return 0;
-        if (args.Length == 6 && args[4] == "-c" && args[5].Contains("uname -r")) return 0;
-        if (args.Length == 6 && args[0] == "-d" && args[1] == "Ubuntu" && args[2] == "--exec" &&
-            args[3] == "/bin/bash" && args[4] == "./tools/build-for-vita.sh" && args[5] == "windows") {
-            File.WriteAllText("handoff.txt", Directory.GetCurrentDirectory());
-            return 42;
-        }
-        return 1;
-    }
-}
-'@
-# Windows PowerShell provides the full-framework C# compiler for a native .exe entry point.
-$src = Join-Path $kit 'wsl.cs'
-Set-Content -LiteralPath $src -Value $wsl
-$csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-& $csc /nologo /out:wsl.exe $src
-if ($LASTEXITCODE) { throw 'Could not compile the WSL boundary fixture.' }
-Set-Content roms/vr.zip 'placeholder'
-Set-Content roms/model1io.zip 'placeholder'
-cmd.exe /d /c 'call "Build for Vita.cmd" <nul'
-if ($LASTEXITCODE -ne 1 -or (Get-Content handoff.txt) -ne $kit) { throw 'WSL handoff or failure reporting failed.' }
-Remove-Item wsl.exe
-
 $java = @(Get-ChildItem "$root/native/race-room/java/vr/room/*.java", "$root/native/race-room/desktop/vr/room/*.java" | ForEach-Object FullName)
 & javac --release 8 -d classes $java
 if ($LASTEXITCODE) { throw 'Race Room did not compile' }
@@ -60,4 +31,4 @@ do {
 } while ((Get-Date) -lt $end)
 if (!$gui) { throw 'The packaged Java runtime did not open the Race Room window.' }
 $gui | Stop-Process
-Write-Host 'Verified Windows missing-ROM prompt, WSL command handoff from a path with spaces, cold Java setup and Race Room window.'
+Write-Host 'Verified Windows missing-ROM prompt, cold Java setup and Race Room window.'
